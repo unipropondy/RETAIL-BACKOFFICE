@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Retail-POS",
-    "slug": "Retail-POS",
+    "name": "Retail Backoffice",
+    "slug": "retail-backoffice",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -22,7 +22,9 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-font"
+      "expo-font",
+      "expo-status-bar",
+      "expo-secure-store"
     ]
   }
 }

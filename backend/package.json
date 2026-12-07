@@ -1,7 +1,7 @@
 {
-  "name": "retail-pos-backend",
+  "name": "retail-backoffice-backend",
   "version": "1.0.0",
-  "description": "Backend API for Supermarket Retail POS with MS SQL",
+  "description": "Backend API for Supermarket Retail Backoffice with MS SQL - Started by JENCY on 24-11-2026",
   "main": "server.js",
   "scripts": {
     "test-db": "node test-db.js",

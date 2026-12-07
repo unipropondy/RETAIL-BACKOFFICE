@@ -1,8 +1,9 @@
 // ==============================================================================
-// Author: JAVITH, BAVANI 29-10-2026
-// Project: Supermarket Retail POS
+// Author: JENCY
+// Started Date: 24-11-2026
+// Project: Supermarket Retail Backoffice
 // File: src/utils/theme.ts
-// Description: Global Theme & Typography Settings for Login & POS Station
+// Description: Global Theme & Typography Settings for Login & Backoffice Portal
 // ==============================================================================
 
 import { Platform } from "react-native";

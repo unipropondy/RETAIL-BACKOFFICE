@@ -1,88 +1,56 @@
 // ==============================================================================
-// Author: JAVITH, BAVANI 28-10-2026
-// Project: Supermarket Retail POS
+// Author: JENCY
+// Started Date: 24-11-2026
+// Project: Supermarket Retail Backoffice
 // File: App.tsx
-// Description: Main application root with persistent POS session restore.
-//
-// Developer Notes:
-//   - Problem: Browser page refreshes (F5) reload the JavaScript bundle and wipe
-//     in-memory React state (useState), forcing cashiers back to the login screen.
-//   - Solution: Use @react-native-async-storage/async-storage to persist the active
-//     session (@pos_active_session) across browser reloads and native restarts.
-//   - Security: F10 Exit (handleLogout) explicitly deletes the stored session key,
-//     ensuring unauthorized users cannot access POS billing after cashier sign-out.
+// Description: Main application root with secure token storage, backend logout,
+//              and HQ/Outlet dashboard routing.
 // ==============================================================================
 
 import React, { useState, useEffect } from "react";
 import { StatusBar } from "expo-status-bar";
 import { StyleSheet, View, ActivityIndicator } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import LoginScreen, {
-  CashierProfile,
-  TerminalProfile,
-} from "./src/screens/login";
-import PosBillingScreen from "./src/screens/pos_billing";
+import LoginScreen, { LoginSuccessPayload } from "./src/screens/login";
+import BackofficeHomeScreen from "./src/screens/Home";
 import { ConfigProvider } from "./src/config/ConfigProvider";
+import { ThemeProvider, useAppTheme } from "./src/context/ThemeContext";
 import { getBackendBaseUrl } from "./src/config/appConfig";
+import {
+  saveAuthToken,
+  getAuthToken,
+  saveSessionData,
+  getSessionData,
+  clearAuthSession,
+} from "./src/utils/secureStorage";
 
 const API_URL = getBackendBaseUrl();
 
-// Storage key used to store the serialized cashier and terminal session
-// Author: JAVITH, BAVANI 28-10-2026: Unique storage key for persistent cashier authentication
-const SESSION_STORAGE_KEY = "@pos_active_session";
-
-export default function App() {
-  // Cashier state (null = not authenticated, CashierProfile = logged in)
-  const [currentUser, setCurrentUser] = useState<CashierProfile | null>(null);
-
-  // Terminal state matching tblmaTerminal (HQPC1, etc.)
-  const [currentTerminal, setCurrentTerminal] =
-    useState<TerminalProfile | null>(null);
-
-  // Loading state while restoring session from AsyncStorage on cold boot or refresh
+function AppContent() {
+  const { theme } = useAppTheme();
+  const [session, setSession] = useState<LoginSuccessPayload | null>(null);
   const [isRestoring, setIsRestoring] = useState(true);
 
-  // ---------------------------------------------------------------------------
-  // Session Restore on Startup / F5 Page Refresh
-  // Author: JAVITH, BAVANI 28-10-2026: Automatically restores cashier and terminal state
-  // from storage so the POS billing screen remains open after browser reload.
-  // ---------------------------------------------------------------------------
   useEffect(() => {
     const restoreSession = async () => {
       try {
-        // Read persisted session JSON from device/browser storage
-        const stored = await AsyncStorage.getItem(SESSION_STORAGE_KEY);
-        if (stored) {
-          const session = JSON.parse(stored);
-          if (session && session.user) {
-            // Restore cashier profile and terminal info
-            let user = session.user;
-            // If restored session lacks isSalesMan, fetch fresh user status or check UPS
-            if (user.isSalesMan === undefined && user.userName) {
-              try {
-                const res = await fetch(`${API_URL}/api/auth/cashiers`);
-                const data = await res.json();
-                if (data.success && Array.isArray(data.cashiers)) {
-                  const match = data.cashiers.find(
-                    (c: any) =>
-                      c.userCode?.toUpperCase() === user.userName?.toUpperCase() ||
-                      c.userName?.toUpperCase() === user.userName?.toUpperCase()
-                  );
-                  if (match) {
-                    user = { ...user, isSalesMan: Boolean(match.isSalesMan) };
-                  }
-                }
-              } catch {}
-            }
-            setCurrentUser(user);
-            setCurrentTerminal(session.terminal || null);
+        const [token, saved] = await Promise.all([
+          getAuthToken(),
+          getSessionData<LoginSuccessPayload>(),
+        ]);
+        if (token && saved && saved.userCode) {
+          const baseUrl = getBackendBaseUrl();
+          const verifyRes = await fetch(`${baseUrl}/api/auth/permissions`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (verifyRes.ok) {
+            setSession({ ...saved, token });
+          } else {
+            await clearAuthSession();
           }
         }
       } catch (e) {
-        // Fallback gracefully to login screen if storage is corrupt or inaccessible
-        console.warn("⚠️ Could not restore cashier session from storage.");
+        console.warn("⚠️ Could not restore user session from secure storage.");
       } finally {
-        // Finished checking storage, allow UI to render
         setIsRestoring(false);
       }
     };
@@ -90,87 +58,75 @@ export default function App() {
     restoreSession();
   }, []);
 
-  // ---------------------------------------------------------------------------
-  // Cashier Login Success Handler
-  // Author: JAVITH, BAVANI 28-10-2026: Saves authenticated user, terminal & paramMaster to AsyncStorage
-  // ---------------------------------------------------------------------------
-  const handleLoginSuccess = async (
-    user: CashierProfile,
-    terminal: TerminalProfile | null,
-    paramMaster?: any,
-    cashCustomerCode?: string,
-  ) => {
-    setCurrentUser(user);
-    setCurrentTerminal(terminal);
+  const handleLoginSuccess = async (payload: LoginSuccessPayload) => {
+    setSession(payload);
     try {
-      // Serialize session object and persist across browser reloads
-      await AsyncStorage.setItem(
-        SESSION_STORAGE_KEY,
-        JSON.stringify({
-          user,
-          terminal,
-          paramMaster,
-          cashCustomerCode,
-          savedAt: new Date().toISOString(),
-        }),
-      );
+      await saveAuthToken(payload.token);
+      const { token: _omit, ...sessionWithoutToken } = payload;
+      await saveSessionData(sessionWithoutToken);
     } catch (e) {
-      console.warn("⚠️ Could not save session to storage.");
+      console.warn("⚠️ Could not persist session to secure storage.");
     }
   };
 
-  // ---------------------------------------------------------------------------
-  // Cashier Logout Handler (F10 Exit)
-  // Author: JAVITH, BAVANI 28-10-2026: Deletes session from AsyncStorage to enforce security
-  // ---------------------------------------------------------------------------
   const handleLogout = async () => {
-    setCurrentUser(null);
-    setCurrentTerminal(null);
+    const activeToken = session?.token || (await getAuthToken());
+    setSession(null);
     try {
-      // Remove stored session key so next page refresh prompts for login credentials
-      await AsyncStorage.removeItem(SESSION_STORAGE_KEY);
+      if (activeToken) {
+        await fetch(`${API_URL}/api/auth/logout`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${activeToken}`,
+          },
+        }).catch(() => {});
+      }
+      await clearAuthSession();
     } catch (e) {
-      console.warn("⚠️ Could not remove session from storage.");
+      console.warn("⚠️ Could not clear session from secure storage.");
     }
   };
 
-  // Brief initial load while checking storage
   if (isRestoring) {
     return (
-      <View style={[styles.container, styles.centerLoader]}>
-        <ActivityIndicator size="large" color="#3d6c46" />
+      <View style={[styles.container, styles.centerLoader, { backgroundColor: theme.pageBg }]}>
+        <ActivityIndicator size="large" color={theme.burgundy} />
       </View>
     );
   }
 
   return (
-    <ConfigProvider>
-      <View style={styles.container}>
-        {!currentUser ? (
-          <LoginScreen onLoginSuccess={handleLoginSuccess} />
-        ) : (
-          <PosBillingScreen
-            onLogout={handleLogout}
-            cashierName={currentUser.userName}
-            terminalCode={currentTerminal?.terminalCode}
-            locationCode={currentTerminal?.locationCode}
-            isSalesMan={currentUser.isSalesMan}
-          />
-        )}
-        <StatusBar style="dark" />
-      </View>
-    </ConfigProvider>
+    <View style={[styles.container, { backgroundColor: theme.pageBg }]}>
+      {!session ? (
+        <LoginScreen onLoginSuccess={handleLoginSuccess} />
+      ) : (
+        <BackofficeHomeScreen session={session} onLogout={handleLogout} />
+      )}
+      <StatusBar style="dark" />
+    </View>
+  );
+}
+
+export default function App() {
+  return (
+    <ThemeProvider>
+      <ConfigProvider>
+        <AppContent />
+      </ConfigProvider>
+    </ThemeProvider>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#f4f6f8",
+    width: "100%",
+    height: "100%",
+    backgroundColor: "#ffffff",
   },
   centerLoader: {
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#f4f6f8",
+    backgroundColor: "#ffffff",
   },
 });

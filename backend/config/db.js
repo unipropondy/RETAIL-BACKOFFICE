@@ -1,6 +1,7 @@
 // ==============================================================================
-// Author: JAVITH, BAVANI 28-10-2026
-// Project: Supermarket Retail POS
+// Author: JENCY
+// Started Date: 24-11-2026
+// Project: Supermarket Retail Backoffice
 // File: config/db.js
 // Description: Microsoft SQL Server connection pool manager with auto-retry
 //              and non-blocking startup (handles temporary network disconnects).
@@ -42,15 +43,16 @@ const dbConfig = {
     instanceName: process.env.DB_INSTANCE || undefined,
   },
 
-  // Connection pool options tuned for low-latency retail POS transactions across 1-10+ terminals
+  // Connection pool options tuned for low-latency retail backoffice transactions across 1-10+ terminals
   pool: {
     max: parseInt(process.env.DB_POOL_MAX, 10) || 25,
     min: parseInt(process.env.DB_POOL_MIN, 10) || 2, // Keep warm connections active to eliminate TCP/auth reconnect latency
     idleTimeoutMillis: 60000,
   },
 
-  // Connection timeout in milliseconds (8 seconds)
-  connectionTimeout: 8000,
+  // Connection timeout in milliseconds (30 seconds for VPN resilience)
+  connectionTimeout: 30000,
+  requestTimeout: 30000,
 };
 
 // Variable holding the active pool promise
@@ -92,8 +94,66 @@ function isDbConnected() {
   return isConnected;
 }
 
+// Reconfigure and reconnect the SQL pool live when Server/Port/DB Name changes in Config
+async function reconnectPool({ server, port, database }) {
+  const prevServer = dbConfig.server;
+  const prevPort = dbConfig.port;
+  const prevDatabase = dbConfig.database;
+
+  const nextServer = server || prevServer;
+  const nextPort = port ? Number(port) : prevPort;
+  const nextDatabase = database || prevDatabase;
+
+  const nextConfig = {
+    ...dbConfig,
+    server: nextServer,
+    port: nextPort,
+    database: nextDatabase,
+  };
+
+  try {
+    const testPool = new sql.ConnectionPool(nextConfig);
+    await testPool.connect();
+    await testPool.close();
+  } catch (err) {
+    return { ok: false, message: err?.message || "Unable to connect to new SQL Server." };
+  }
+
+  try {
+    if (poolPromise && typeof poolPromise.close === "function") {
+      await poolPromise.close();
+    }
+  } catch {
+    // ignore close error
+  }
+
+  poolPromise = null;
+  isConnected = false;
+  dbConfig.server = nextServer;
+  dbConfig.port = nextPort;
+  dbConfig.database = nextDatabase;
+  process.env.DB_SERVER = String(nextServer);
+  process.env.DB_PORT = String(nextPort);
+  process.env.DB_NAME = String(nextDatabase);
+
+  const newPool = await getPool();
+  if (!newPool) {
+    dbConfig.server = prevServer;
+    dbConfig.port = prevPort;
+    dbConfig.database = prevDatabase;
+    process.env.DB_SERVER = String(prevServer);
+    process.env.DB_PORT = String(prevPort);
+    process.env.DB_NAME = String(prevDatabase);
+    await getPool();
+    return { ok: false, message: "Failed to switch SQL Server connection." };
+  }
+
+  return { ok: true };
+}
+
 module.exports = {
   sql,
   getPool,
   isDbConnected,
+  reconnectPool,
 };

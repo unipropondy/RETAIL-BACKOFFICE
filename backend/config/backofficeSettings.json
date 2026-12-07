@@ -1,0 +1,16 @@
+{
+  "gridPageSize": 100,
+  "yearMode": "CurYear",
+  "purchasePriceBlock": "1",
+  "salesUploadToHQ": "1",
+  "salesUploadToMall": "1",
+  "salesUploadToMallForUser": "1",
+  "machineId": "",
+  "ftpIp": "",
+  "ftpPort": 21,
+  "ftpFolder": "/Mall Mgmt/",
+  "adaptiveUrl": "",
+  "sessionTimeoutMinutes": 200,
+  "licenseExpiryDate": "2026-12-31",
+  "licenseVersion": "STD"
+}

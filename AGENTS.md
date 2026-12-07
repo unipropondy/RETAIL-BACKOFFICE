@@ -39,3 +39,27 @@ Docs: https://docs.expo.dev/eas/index.md
 - If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
+
+## File Header Convention (New Screens & Routes)
+
+Whenever creating a **new** frontend screen or backend route file, always include this header block at the top of the file:
+
+```ts
+// ==============================================================================
+// Author: JENCY
+// Started Date: DD-MM-YYYY
+// Project: Supermarket Retail Backoffice
+// File: <relative-path>
+// Description: <concise screen/route description>
+// Tables Used:
+//   - <schema.table> (<columns>) -> <purpose>
+// ==============================================================================
+```
+
+## Change Note Convention (Modifying Existing Code)
+
+Whenever modifying any existing screen, route, or service after it was created, add a short inline comment (or header note) specifying **who**, **date**, and **why**:
+
+```ts
+// Updated by: JENCY | Date: DD-MM-YYYY | Why: <short reason for change>
+```

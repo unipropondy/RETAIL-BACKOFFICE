@@ -1,43 +1,41 @@
 // ==============================================================================
-// Author: JAVITH, BAVANI 30-10-2026
-// Project: Supermarket Retail POS
-// Module: Configuration Context Definition
+// Project: Supermarket Retail Backoffice
 // File: frontend/src/config/ConfigContext.tsx
-// Description: React Context providing global access to all 89 active settings
+// Description: React Context providing live Backoffice Configuration from SQL Server.
 // ==============================================================================
 
 import { createContext, useContext } from "react";
-import { AppConfig, ConfigItemMetadata } from "./configTypes";
-import { DEFAULT_APP_CONFIG } from "./appConfig";
+import {
+  BackofficeCompanyInfo,
+  BackofficeConfigState,
+  BackofficeLicenseInfo,
+  BackofficeServerInfo,
+  BackofficeWebConfig,
+} from "./configTypes";
+import { EMPTY_BACKOFFICE_CONFIG } from "./appConfig";
 
 export interface ConfigContextValue {
-  config: AppConfig;
-  items: ConfigItemMetadata[];
+  config: BackofficeConfigState;
   isLoading: boolean;
   error: string | null;
-  refreshConfig: () => Promise<void>;
-  updateConfig: (updates: Partial<AppConfig>) => Promise<boolean>;
-  setParamMaster: (paramMaster: any, cashCustomerCode?: string) => Promise<void>;
-  resetToDefaults: () => Promise<boolean>;
-  isEnabled: (key: keyof AppConfig) => boolean;
-  getNum: (key: keyof AppConfig, fallback?: number) => number;
-  getParam: (key: string, fallback?: any) => any;
-  isParamEnabled: (key: string) => boolean;
+  refreshConfig: (customBaseUrl?: string) => Promise<void>;
+  updateParams: (
+    updates: Record<string, string>,
+    token?: string,
+    companyName?: string,
+    webConfig?: Partial<BackofficeWebConfig>,
+    license?: Partial<Pick<BackofficeLicenseInfo, "version" | "expiryDate" | "workstationLimit">>,
+    company?: Partial<Pick<BackofficeCompanyInfo, "companyShortCode" | "locationCode" | "mainLocationCode">>,
+    server?: Partial<Pick<BackofficeServerInfo, "dbServer" | "dbPort" | "dbName">>
+  ) => Promise<{ ok: boolean; message?: string }>;
 }
 
 export const ConfigContext = createContext<ConfigContextValue>({
-  config: DEFAULT_APP_CONFIG,
-  items: [],
+  config: EMPTY_BACKOFFICE_CONFIG,
   isLoading: false,
   error: null,
   refreshConfig: async () => {},
-  updateConfig: async () => false,
-  setParamMaster: async () => {},
-  resetToDefaults: async () => false,
-  isEnabled: () => false,
-  getNum: () => 0,
-  getParam: () => undefined,
-  isParamEnabled: () => false,
+  updateParams: async () => ({ ok: false }),
 });
 
 export function useAppConfig(): ConfigContextValue {

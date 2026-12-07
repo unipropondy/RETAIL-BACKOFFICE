@@ -1,293 +1,376 @@
 // ==============================================================================
-// Author: JAVITH, BAVANI 28-10-2026
-// Project: Supermarket Retail POS
+// Author: JENCY
+// Started Date: 24-11-2026
+// Project: Supermarket Retail Backoffice
 // File: src/screens/login.tsx
-// Description: Cashier Login Screen themed to GreenMart Supermarket POS with
-//              integrated high-density Touch Numpad and terminal validation.
+// Description: Unipro ERP Login Page preserving the exact approved card design
+//              and executing the full 7-step backend login flow.
 // ==============================================================================
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   StyleSheet,
-  Text as RNText,
+  Text,
   View,
   TextInput,
   TouchableOpacity,
-  SafeAreaView,
   ActivityIndicator,
   Platform,
-  Linking,
-  Modal,
+  ImageBackground,
+  Image,
+  Pressable,
   ScrollView,
+  KeyboardAvoidingView,
+  useWindowDimensions,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import ThemeModal from "../components/ThemeModal";
-import { useAppConfig } from "../config/ConfigContext";
 import { getBackendBaseUrl } from "../config/appConfig";
-import AppConfigScreen from "./AppConfigScreen";
-import {
-  THEMES,
-  FONTS,
-  ThemeConfig,
-  FontOption,
-  getSavedTheme,
-  getSavedFont,
-  saveThemePreference,
-  saveFontPreference,
-} from "../utils/theme";
+import { useAppConfig } from "../config/ConfigContext";
+import { useAppTheme } from "../context/ThemeContext";
+import { AppConfigModal, ThemeTypographyModal } from "../components/ThemeAndConfigModals";
+import { AnimatedEntrance, ShimmerPulseBox } from "../components/AnimatedLoader";
 
-// Backend API URL - dynamically resolves for Web & Android
+const DESKTOP_CARD_IMG = require("../../assets/login_welcome_cart.png");
+const MOBILE_CARD_IMG = require("../../assets/login_mobile_cart.png");
+import {
+  saveRememberedUsername,
+  getRememberedUsername,
+  clearRememberedUsername,
+} from "../utils/secureStorage";
+
 const API_URL = getBackendBaseUrl();
 
-// Enterprise POS Typography Stack
-const FONT_FAMILY = Platform.select({
-  web: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-  default: undefined,
-});
-
-const FONT_MONO = Platform.select({
-  web: '"JetBrains Mono", "SF Mono", Menlo, Consolas, Monaco, monospace',
-  default: undefined,
-});
-
-// Interface representing the authenticated cashier / admin from tblMausermaster
-export interface CashierProfile {
-  unid: string;
-  userCode: string;
-  userName: string;
-  userGroup: string;
-  isAdmin: boolean;
-  isCashier: boolean;
-  isSalesMan?: boolean;
+export interface UserPermissionItem {
+  userGroupCode: string;
+  formCode: string;
+  standard: boolean;
+  premium: boolean;
+  allowRead: string;
+  allowAdd: string;
+  allowUpdate: string;
+  allowDelete: string;
+  allowView: string;
 }
 
-// Interface representing terminal configuration from tblmaTerminal
-export interface TerminalProfile {
-  terminalCode: string;
-  terminalName: string;
+export interface LicenseDetails {
+  valid: boolean;
+  expiryDate: string;
+  workstationLimit: number;
+  terminalCount: number;
+  version: string;
+  transfer: boolean;
+  memberModule: boolean;
+  mobServiceEntry: boolean;
+}
+
+export interface LoginSuccessPayload {
+  token: string;
+  sessionTimeoutMinutes?: number;
+  userCode: string;
+  userName: string;
+  userGroupCode: string;
+  taxPerc?: number;
+  taxType?: string;
+  purchaseTaxType?: string;
+  salesTaxType?: string;
+  posTaxType?: string;
+  priceControl?: string;
+  costControl?: string;
+  userGroupName: string;
+  isAdmin: boolean;
+  companyShortCode: string;
+  companyName: string;
   locationCode: string;
-  computerName: string;
-  printerName?: string;
-  printerType?: string;
+  mainLocationCode: string;
+  terminalCode: string;
+  terminalCount: number;
+  hqOrOutlet: "HQ" | "Outlet";
+  redirectTarget: "HQDashboard" | "OutletDashboard";
+  showCost: boolean;
+  userPermission: UserPermissionItem[];
+  userTheme: string;
+  license: LicenseDetails;
+  licensedTo: string;
+}
+
+interface CompanyState {
+  companyName: string;
+  companyShortCode: string;
+  locationCode: string;
+  mainLocationCode: string;
+  hqOrOutlet: "HQ" | "Outlet";
+  licensedTo: string;
 }
 
 interface LoginScreenProps {
-  onLoginSuccess?: (
-    user: CashierProfile,
-    terminal: TerminalProfile | null,
-    paramMaster?: any,
-    cashCustomerCode?: string,
-  ) => void;
+  onLoginSuccess?: (payload: LoginSuccessPayload) => void;
 }
 
 export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
-  // Cashier user input states
+  const { theme, themeId, fontFamily } = useAppTheme();
+  const { config } = useAppConfig();
+  const isDefaultTheme = themeId === "burgundy";
+  const backendVersion = [
+    config.license.version,
+    config.params.UNIPROERP_VERSION ? `v${config.params.UNIPROERP_VERSION}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const licenseDaysRemaining = React.useMemo(() => {
+    const raw = config.license.expiryDate;
+    if (!raw) return null;
+    const exp = new Date(raw);
+    if (Number.isNaN(exp.getTime())) return null;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    exp.setHours(0, 0, 0, 0);
+    return Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  }, [config.license.expiryDate]);
+  const [showConfigModal, setShowConfigModal] = useState(false);
+  const [showThemeModal, setShowThemeModal] = useState(false);
+  const [showUtilityMenu, setShowUtilityMenu] = useState(false);
+  const [showUserDropdown, setShowUserDropdown] = useState(false);
+  const [usersList, setUsersList] = useState<{ userId: string; userCode: string; userName: string }[]>([]);
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+
+  const userDropdownWrapRef = useRef<any>(null);
+  const topUtilityRef = useRef<any>(null);
+
+  useEffect(() => {
+    if ((!showUtilityMenu && !showUserDropdown) || Platform.OS !== "web" || typeof window === "undefined") {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowUtilityMenu(false);
+        setShowUserDropdown(false);
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (showUserDropdown && userDropdownWrapRef.current && target && !userDropdownWrapRef.current.contains(target)) {
+        setShowUserDropdown(false);
+      }
+      if (showUtilityMenu && topUtilityRef.current && target && !topUtilityRef.current.contains(target)) {
+        setShowUtilityMenu(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [showUtilityMenu, showUserDropdown]);
+  const { width: winW, height: winH } = useWindowDimensions();
+  const isMobile = winW < 640;
+  const aspect = 1000 / 612;
+  const maxCardW = Math.min(winW * 0.86, 800);
+  const maxCardH = winH * 0.84;
+  const cardWidth = Math.min(maxCardW, maxCardH * aspect);
+  const cardHeight = cardWidth / aspect;
+
+  // Mobile vertical card dimensions (reduced height to fit viewport cleanly)
+  const mobileAspect = 590 / 996;
+  const maxMobileW = Math.min(winW * 0.9, 360);
+  const maxMobileH = winH * 0.88;
+  const mobileCardW = Math.min(maxMobileW, maxMobileH * mobileAspect);
+  const mobileCardH = mobileCardW / mobileAspect;
+
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(false);
 
-  // Focus target for the touch Numpad ('username' or 'password')
-  const [focusedField, setFocusedField] = useState<"username" | "password">(
-    "username",
-  );
-
-  // Terminal configuration states
-  const [terminal, setTerminal] = useState<TerminalProfile | null>(null);
-  const [isTerminalBlocked, setIsTerminalBlocked] = useState(false);
-  const [terminalCheckLoading, setTerminalCheckLoading] = useState(true);
-
-  // General loading & error states
-  const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [licenseWarning, setLicenseWarning] = useState<string | null>(null);
-
-  // Centralized App.config & ParamMaster Integration
-  const { config, isEnabled, setParamMaster } = useAppConfig();
-  const [showConfigModal, setShowConfigModal] = useState(false);
-
-  // Authenticated cashier profile (for welcome screen fallback)
-  const [activeUser, setActiveUser] = useState<CashierProfile | null>(null);
-
-  // Theme & Font Settings State
-  const [currentTheme, setCurrentTheme] = useState<ThemeConfig>(THEMES[0]);
-  const [currentFont, setCurrentFont] = useState<FontOption>(FONTS[0]);
-  const [showThemeModal, setShowThemeModal] = useState(false);
-
-  // Quick Staff Presets loaded dynamically from tblMausermaster
-  const [staffPresets, setStaffPresets] = useState<string[]>([]);
-
-  // Touch Keyboard input mode: Numeric (123) or Alphabet (ABC)
-  const [keyboardMode, setKeyboardMode] = useState<"123" | "ABC">("123");
-  const [isCaps, setIsCaps] = useState(true);
-
-  const activeFontFamily = currentFont.fontFamily;
-
-  // Global theme font-aware Text wrapper - dynamically propagates activeFontFamily globally across all elements
-  const Text = ({ style, ...props }: React.ComponentProps<typeof RNText>) => {
-    const flattened = StyleSheet.flatten(style);
-    const isMono = flattened?.fontFamily === FONT_MONO;
-    return (
-      <RNText
-        {...props}
-        style={[
-          style,
-          { fontFamily: isMono ? currentFont.monoFontFamily : activeFontFamily },
-        ]}
-      />
-    );
-  };
-
-  // ----------------------------------------------------------------------------
-  // Check Terminal Configuration & Load Preferences on Initial Load
-  // ----------------------------------------------------------------------------
+  // Restore remembered username on mount/refresh (never stores or restores password)
   useEffect(() => {
-    checkTerminalStatus();
-    fetchCashierPresets();
-    loadPreferences();
+    let isMounted = true;
+    getRememberedUsername()
+      .then(({ rememberMe: savedFlag, username: savedUser }) => {
+        if (isMounted && savedFlag && savedUser) {
+          setRememberMe(true);
+          setUsername(savedUser);
+        }
+      })
+      .catch(() => { });
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
-  const fetchCashierPresets = async () => {
-    try {
-      const response = await fetch(`${API_URL}/api/auth/cashiers`);
-      const data = await response.json();
-      if (response.ok && data.success && Array.isArray(data.cashiers)) {
-        const codes = data.cashiers
-          .map((c: any) => c.userCode || c.userName)
-          .filter(Boolean);
-        setStaffPresets(codes);
-      } else {
-        setStaffPresets([]);
+  const handleToggleRememberMe = () => {
+    setRememberMe((prev) => {
+      const next = !prev;
+      if (!next) {
+        clearRememberedUsername().catch(() => { });
       }
-    } catch {
-      setStaffPresets([]);
+      return next;
+    });
+  };
+
+  const passwordInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
+  const hidePasswordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Auto-hide password after 5 seconds whenever shown; always clear on unmount
+  useEffect(() => {
+    if (hidePasswordTimerRef.current) {
+      clearTimeout(hidePasswordTimerRef.current);
+      hidePasswordTimerRef.current = null;
     }
+    if (showPassword) {
+      hidePasswordTimerRef.current = setTimeout(() => {
+        setShowPassword(false);
+      }, 5000);
+    }
+    return () => {
+      if (hidePasswordTimerRef.current) {
+        clearTimeout(hidePasswordTimerRef.current);
+        hidePasswordTimerRef.current = null;
+      }
+    };
+  }, [showPassword]);
+
+  const handleTogglePassword = () => {
+    setShowPassword((prev) => !prev);
   };
 
-  const loadPreferences = async () => {
-    const theme = await getSavedTheme();
-    const font = await getSavedFont();
-    setCurrentTheme(theme);
-    setCurrentFont(font);
+  const handlePasswordBlur = () => {
+    setShowPassword(false);
   };
 
-  const handleSelectTheme = async (theme: ThemeConfig) => {
-    setCurrentTheme(theme);
-    await saveThemePreference(theme.id);
-  };
+  const [loading, setLoading] = useState(false);
+  const [preflightLoading, setPreflightLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [licenseBlocked, setLicenseBlocked] = useState(false);
 
-  const handleSelectFont = async (font: FontOption) => {
-    setCurrentFont(font);
-    await saveFontPreference(font.id);
-  };
+  const [companyInfo, setCompanyInfo] = useState<CompanyState | null>(null);
+  const [terminalInfo, setTerminalInfo] = useState<{
+    primaryTerminalCode: string;
+    terminalCount: number;
+  } | null>(null);
 
-  const checkTerminalStatus = async () => {
-    setTerminalCheckLoading(true);
-    setErrorMessage(null);
+  // Prevent browser autofill light-blue/white background & focus ring on web
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    const styleId = "unipro-login-input-reset";
+    if (document.getElementById(styleId)) return;
+    const styleEl = document.createElement("style");
+    styleEl.id = styleId;
+    styleEl.textContent = `
+      input:focus, input:active {
+        outline: none !important;
+        box-shadow: none !important;
+        background-color: transparent !important;
+      }
+      input:-webkit-autofill,
+      input:-webkit-autofill:hover,
+      input:-webkit-autofill:focus,
+      input:-webkit-autofill:active {
+        -webkit-text-fill-color: #ffffff !important;
+        caret-color: #ffffff !important;
+        background-color: transparent !important;
+        transition: background-color 500000s ease-in-out 0s !important;
+      }
+    `;
+    document.head.appendChild(styleEl);
+  }, []);
 
-    try {
-      const response = await fetch(`${API_URL}/api/auth/terminal-info`);
-      const data = await response.json();
+  // Step 1, 2, 3 on mount: Load Company, Terminal, License status, and eligible Users
+  useEffect(() => {
+    let isMounted = true;
+    const loadPreflight = async () => {
+      setPreflightLoading(true);
+      setUsersLoading(true);
+      setUsersError(null);
+      try {
+        const [compRes, termRes, licRes, usersRes] = await Promise.all([
+          fetch(`${API_URL}/api/auth/company`),
+          fetch(`${API_URL}/api/auth/terminal`),
+          fetch(`${API_URL}/api/auth/license`),
+          fetch(`${API_URL}/api/auth/users`).catch(() => null),
+        ]);
 
-      if (response.ok && data.success && data.configured) {
-        setTerminal(data.terminal);
-        setIsTerminalBlocked(false);
-        if (data.license && data.license.warning) {
-          setLicenseWarning(data.license.warning);
+        const compData = await compRes.json();
+        const termData = await termRes.json();
+        const licData = await licRes.json();
+        const usersData = usersRes ? await usersRes.json().catch(() => null) : null;
+
+        if (!isMounted) return;
+
+        if (usersRes && usersRes.ok && usersData?.success && Array.isArray(usersData.users)) {
+          setUsersList(usersData.users);
         } else {
-          setLicenseWarning(null);
+          setUsersError(usersData?.message || "Unable to load users from server.");
         }
-      } else {
-        setIsTerminalBlocked(true);
-        setErrorMessage(
-          data.message ||
-            "Terminal not configured. Please contact system administrator.",
-        );
+        setUsersLoading(false);
+
+        if (!compRes.ok || !compData.success) {
+          setErrorMessage(
+            compData.message ||
+            "Loading Company Error: Company Load null Please check Company load.."
+          );
+          return;
+        }
+        setCompanyInfo(compData.company);
+
+        if (!termRes.ok || !termData.success || !termData.configured) {
+          setLicenseBlocked(true);
+          setErrorMessage(
+            termData.message ||
+            "Terminal not configured for this PC. Please contact system administrator."
+          );
+          return;
+        }
+
+        setTerminalInfo({
+          primaryTerminalCode: termData.primaryTerminalCode,
+          terminalCount: termData.terminalCount,
+        });
+
+        if (!licRes.ok || !licData.success) {
+          setLicenseBlocked(true);
+          setErrorMessage(licData.message || "License validation failed.");
+        } else {
+          setLicenseBlocked(false);
+        }
+      } catch (e) {
+        if (isMounted) {
+          setUsersLoading(false);
+          setUsersError("Unable to load users from server.");
+          setErrorMessage(
+            "Network unavailable: Unable to connect to Backoffice server."
+          );
+        }
+      } finally {
+        if (isMounted) setPreflightLoading(false);
       }
-    } catch {
-      setErrorMessage(
-        'Unable to connect to backend server. Make sure "node server.js" is running.',
-      );
-    } finally {
-      setTerminalCheckLoading(false);
-    }
-  };
+    };
 
-  // ----------------------------------------------------------------------------
-  // Handle Touch Numpad Key Press
-  // ----------------------------------------------------------------------------
-  const handleNumpadKey = (key: string) => {
-    setErrorMessage(null);
+    loadPreflight();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
-    if (key === "CLEAR") {
-      if (focusedField === "username") {
-        setUsername("");
-      } else {
-        setPassword("");
-      }
-      return;
-    }
-
-    if (key === "BACKSPACE") {
-      if (focusedField === "username") {
-        setUsername((prev) => prev.slice(0, -1));
-      } else {
-        setPassword((prev) => prev.slice(0, -1));
-      }
-      return;
-    }
-
-    if (key === "ENTER") {
-      if (focusedField === "username" && username.trim().length > 0) {
-        setFocusedField("password");
-        setKeyboardMode("123");
-      } else {
-        handleLogin();
-      }
-      return;
-    }
-
-    if (key === "SPACE") {
-      if (focusedField === "username") {
-        setUsername((prev) => prev + " ");
-      } else {
-        setPassword((prev) => prev + " ");
-      }
-      return;
-    }
-
-    // Append digit to currently active focused field
-    if (focusedField === "username") {
-      setUsername((prev) => prev + key);
-    } else {
-      setPassword((prev) => prev + key);
-    }
-  };
-
-  // ----------------------------------------------------------------------------
-  // Handle Cashier Login
-  // ----------------------------------------------------------------------------
   const handleLogin = async () => {
-    if (!username.trim()) {
-      setErrorMessage("Please enter your Staff Code or Username.");
-      setFocusedField("username");
+    if (licenseBlocked) {
       return;
     }
-
-    if (!password.trim()) {
-      setErrorMessage("Please enter your security PIN / Password.");
-      setFocusedField("password");
+    if (!username.trim() || !password.trim()) {
+      setErrorMessage("Please enter both Username and Password.");
       return;
     }
 
     setLoading(true);
-    setErrorMessage(null);
+    setErrorMessage("");
 
     try {
       const response = await fetch(`${API_URL}/api/auth/login`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           username: username.trim(),
           password: password.trim(),
@@ -297,1767 +380,1182 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
       const data = await response.json();
 
       if (response.ok && data.success) {
-        setActiveUser(data.user);
-        const resolvedTerminal = data.terminal || terminal;
-        if (data.terminal) {
-          setTerminal(data.terminal);
+        if (rememberMe) {
+          await saveRememberedUsername(username.trim()).catch(() => { });
+        } else {
+          await clearRememberedUsername().catch(() => { });
         }
-
-        // Seamlessly update global config state with loaded ParamMaster and Cash Member Code
-        if (data.paramMaster) {
-          await setParamMaster(data.paramMaster, data.cashCustomerCode);
-        }
-
         if (onLoginSuccess) {
-          onLoginSuccess(
-            data.user,
-            resolvedTerminal,
-            data.paramMaster,
-            data.cashCustomerCode,
-          );
+          onLoginSuccess(data as LoginSuccessPayload);
         }
       } else {
-        if (
-          data.terminalConfigured === false ||
-          data.companyAuthorized === false ||
-          data.licenseExpired === true
-        ) {
-          setIsTerminalBlocked(true);
-        }
-        setErrorMessage(
-          data.message || "Login failed. Please verify credentials.",
-        );
+        setErrorMessage(data.message || "Invalid username or password.");
       }
-    } catch {
+    } catch (err) {
       setErrorMessage(
-        'Unable to connect to backend server. Please make sure "node server.js" is running.',
+        "Unable to connect to Backoffice server. Please check network connection."
       );
     } finally {
       setLoading(false);
     }
   };
 
-  // ----------------------------------------------------------------------------
-  // VIEW: WELCOME / ACTIVE SHIFT SCREEN (After successful login)
-  // ----------------------------------------------------------------------------
-  if (activeUser) {
-    return (
-      <SafeAreaView style={styles.pageContainer}>
-        {/* Top Header Bar */}
-        <View style={styles.topNav}>
-          <View style={styles.brandRow}>
-            <View style={styles.brandIconBox}>
-              <MaterialCommunityIcons
-                name="storefront-outline"
-                size={22}
-                color="#ffffff"
-              />
-            </View>
-            <View>
-              <Text style={styles.brandTitle}>KALAISMR</Text>
-              <Text style={styles.brandSubtitle}>SUPERMARKET POS</Text>
-            </View>
-          </View>
-
-          <View style={styles.navRight}>
-            <View style={styles.statusPill}>
-              <View style={styles.statusDot} />
-              <Text style={styles.statusText}>
-                {terminal?.terminalCode || "TERMINAL"} •{" "}
-                {terminal?.locationCode || "LOCATION"} • READY
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.lockButton}
-              onPress={() => setActiveUser(null)}
-              activeOpacity={0.8}
-            >
-              <MaterialCommunityIcons
-                name="lock-reset"
-                size={16}
-                color="#ffffff"
-              />
-              <Text style={styles.lockButtonText}>Lock / Switch</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Welcome Dashboard Content */}
-        <View style={styles.welcomeBody}>
-          <View style={styles.welcomeCard}>
-            <View style={styles.groupBadge}>
-              <Text style={styles.groupBadgeText}>
-                {activeUser.isAdmin
-                  ? "ADMINISTRATOR"
-                  : activeUser.userGroup || "CASHIER"}
-              </Text>
-            </View>
-
-            <Text style={styles.welcomeTitle}>
-              Welcome, {activeUser.userName}
-            </Text>
-            <Text style={styles.welcomeSubtitle}>
-              Logged in as{" "}
-              <Text style={styles.boldText}>{activeUser.userCode}</Text> •
-              Terminal:{" "}
-              <Text style={styles.boldText}>
-                {terminal?.terminalCode || "—"}
-              </Text>{" "}
-              ({terminal?.computerName || "PC"})
-            </Text>
-
-            <View style={styles.metricsRow}>
-              <View style={styles.metricItem}>
-                <Text style={styles.metricLabel}>Terminal Code</Text>
-                <Text style={styles.metricValue}>
-                  {terminal?.terminalCode || "—"}
-                </Text>
-              </View>
-              <View style={styles.metricDivider} />
-              <View style={styles.metricItem}>
-                <Text style={styles.metricLabel}>Location Branch</Text>
-                <Text style={styles.metricValue}>
-                  {terminal?.locationCode || "—"}
-                </Text>
-              </View>
-              <View style={styles.metricDivider} />
-              <View style={styles.metricItem}>
-                <Text style={styles.metricLabel}>Shift Started</Text>
-                <Text style={styles.metricValue}>Just Now</Text>
-              </View>
-            </View>
-
-            <View style={styles.cardFooter}>
-              <Text style={styles.creditText}>
-                © 2026 Unipro Softwares SG Pte Ltd
-              </Text>
-            </View>
-          </View>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
-  // ----------------------------------------------------------------------------
-  // VIEW: GREENMART MODERN CASHIER LOGIN WITH TOUCH NUMPAD (Dynamic Theme & Font)
-  // ----------------------------------------------------------------------------
-
-  const renderMessageWithInlineLink = (
-    text: string,
-    textStyle: any,
-    linkStyle: any
-  ) => {
-    const url = "https://uniprosg.com";
-    if (!text.includes(url)) {
+  const renderTwoToneCompanyTitle = (compact = false) => {
+    const name = (companyInfo?.companyName || "").trim();
+    const spaceIdx = name.indexOf(" ");
+    const titleStyle = compact
+      ? [styles.dynamicHeaderTitle, { fontSize: 15 }]
+      : styles.dynamicHeaderTitle;
+    if (spaceIdx === -1) {
       return (
-        <Text style={[textStyle, { fontFamily: activeFontFamily }]}>
-          {text}
+        <Text style={titleStyle} numberOfLines={1}>
+          {name}
         </Text>
       );
     }
-    const [before, ...afterParts] = text.split(url);
-    const after = afterParts.join(url);
+    const firstWord = name.slice(0, spaceIdx);
+    const restWords = name.slice(spaceIdx);
     return (
-      <Text style={[textStyle, { fontFamily: activeFontFamily }]}>
-        {before}
-        <Text
-          style={[linkStyle, { fontFamily: activeFontFamily }]}
-          onPress={() => Linking.openURL(url)}
-        >
-          {url}
-        </Text>
-        {after}
+      <Text style={[titleStyle, fontFamily ? { fontFamily } : null]} numberOfLines={1}>
+        <Text style={styles.dynamicHeaderTitleDark}>{firstWord}</Text>
+        <Text style={[styles.dynamicHeaderTitleRed, { color: theme.burgundy }]}>{restWords}</Text>
       </Text>
     );
   };
 
-  return (
-    <SafeAreaView
-      style={[
-        styles.pageContainer,
-        { backgroundColor: currentTheme.bg },
-      ]}
-    >
-      {/* Top Header Bar */}
-      <View
-        style={[
-          styles.topNav,
-          {
-            backgroundColor: currentTheme.surface,
-            borderBottomColor: currentTheme.borderColor,
-          },
-        ]}
-      >
-        <View style={styles.brandRow}>
-          <View
-            style={[
-              styles.brandIconBox,
-              { backgroundColor: currentTheme.primary },
-            ]}
-          >
-            <MaterialCommunityIcons
-              name="storefront-outline"
-              size={22}
-              color="#ffffff"
-            />
-          </View>
-          <View>
-            <Text
-              style={[
-                styles.brandTitle,
-                { color: currentTheme.textDark, fontFamily: activeFontFamily },
-              ]}
-              numberOfLines={1}
-            >
-              {config.CompanyName || "ALL INDIA SUPERMART PTE LTD"}
-            </Text>
-            <Text
-              style={[
-                styles.brandSubtitle,
-                { color: currentTheme.accent, fontFamily: activeFontFamily },
-              ]}
-            >
-              RETAIL POS SYSTEM
-            </Text>
-          </View>
+  const renderFormContent = (compact = false) => (
+    <View style={styles.formContainer}>
+      {preflightLoading ? (
+        <View style={{ marginBottom: 8 }}>
+          <ShimmerPulseBox height={28} borderRadius={10} style={{ backgroundColor: "rgba(255,255,255,0.18)" }} />
         </View>
+      ) : null}
+      {licenseDaysRemaining !== null && licenseDaysRemaining >= 0 && licenseDaysRemaining <= 5 ? (
+        <View style={[styles.licenseWarningBox, compact && { paddingVertical: 5, marginBottom: 8 }]}>
+          <MaterialCommunityIcons name="bell-ring-outline" size={14} color="#fef08a" />
+          <Text style={[styles.licenseWarningText, fontFamily ? { fontFamily } : null]}>
+            License ends in {licenseDaysRemaining} {licenseDaysRemaining === 1 ? "day" : "days"} ({config.license.expiryDate}). Contact UNIPRO SG.
+          </Text>
+        </View>
+      ) : null}
+      {errorMessage ? (
+        <View style={[styles.errorBox, compact && styles.errorBoxCompact]}>
+          <MaterialCommunityIcons
+            name="alert-circle"
+            size={14}
+            color="#fca5a5"
+          />
+          <Text style={styles.errorText}>{errorMessage}</Text>
+        </View>
+      ) : null}
 
-        <View style={styles.topNavRight}>
-          {/* Status Pill */}
-          <View
-            style={[
-              styles.statusPill,
-              {
-                backgroundColor: currentTheme.isDark ? "#1e293b" : "#f1f5f9",
-                borderColor: currentTheme.borderColor,
-              },
-            ]}
-          >
-            <View
-              style={[
-                styles.statusDot,
-                isTerminalBlocked && styles.statusDotBlocked,
-              ]}
+      <View style={styles.formGroup}>
+        <Text style={[styles.fieldLabel, compact && styles.fieldLabelCompact, fontFamily ? { fontFamily } : null]}>
+          Username
+        </Text>
+        <View ref={userDropdownWrapRef} style={styles.usernameFieldWrap}>
+          <View style={[styles.inputWrapper, compact && styles.inputWrapperCompact]}>
+            <MaterialCommunityIcons
+              name="account"
+              size={18}
+              color="#cbd5e1"
+              style={styles.inputIcon}
             />
-            <Text
+            <TextInput
+              style={[styles.textInput, fontFamily ? { fontFamily } : null]}
+              placeholder="Enter your username"
+              placeholderTextColor="#94a3b8"
+              value={username}
+              onChangeText={(txt) => {
+                setUsername(txt);
+                const match = usersList.find(
+                  (u) => u.userCode.toUpperCase() === txt.trim().toUpperCase()
+                );
+                setSelectedUserId(match ? match.userId : null);
+              }}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              autoComplete="off"
+              returnKeyType="next"
+              blurOnSubmit={false}
+              onSubmitEditing={() => passwordInputRef.current?.focus()}
+              editable={!loading && !licenseBlocked}
+            />
+
+            <View style={styles.usernameDivider} />
+
+            <TouchableOpacity
               style={[
-                styles.statusText,
+                styles.usersIconBtn,
                 {
-                  color: currentTheme.isDark ? "#cbd5e1" : "#475569",
-                  fontFamily: activeFontFamily,
+                  backgroundColor: showUserDropdown ? theme.burgundy : theme.rosePink,
                 },
               ]}
+              onPress={() => setShowUserDropdown((p) => !p)}
+              activeOpacity={0.82}
+              disabled={loading || licenseBlocked}
+              accessibilityLabel="Select user from database"
             >
-              {terminalCheckLoading
-                ? "CHECKING TERMINAL..."
-                : isTerminalBlocked
-                  ? "TERMINAL RESTRICTED"
-                  : `${terminal?.terminalCode || "HQPC1"} • ${terminal?.locationCode || "HQ"} READY`}
-            </Text>
+              <MaterialCommunityIcons name="account-group" size={16} color="#ffffff" />
+            </TouchableOpacity>
           </View>
 
-          {/* System App.config Trigger Button */}
-          <TouchableOpacity
-            style={[
-              styles.themeToggleBtn,
-              {
-                backgroundColor: currentTheme.isDark ? "#334155" : "#f1f5f9",
-                borderColor: currentTheme.borderColor,
-                marginRight: 8,
-              },
-            ]}
-            onPress={() => setShowConfigModal(true)}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons
-              name="cog-outline"
-              size={18}
-              color={currentTheme.primary}
-            />
-            <Text
-              style={[
-                styles.themeToggleBtnText,
-                { color: currentTheme.textDark, fontFamily: activeFontFamily },
-              ]}
-            >
-              Config
-            </Text>
-          </TouchableOpacity>
-
-          {/* Theme & Font Customizer Trigger Button */}
-          <TouchableOpacity
-            style={[
-              styles.themeToggleBtn,
-              {
-                backgroundColor: currentTheme.isDark ? "#334155" : "#f1f5f9",
-                borderColor: currentTheme.borderColor,
-              },
-            ]}
-            onPress={() => setShowThemeModal(true)}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons
-              name="palette-outline"
-              size={18}
-              color={currentTheme.primary}
-            />
-            <Text
-              style={[
-                styles.themeToggleBtnText,
-                { color: currentTheme.textDark, fontFamily: activeFontFamily },
-              ]}
-            >
-              Theme & Font
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* Main Container: Dual Column Login Card + Touch Numpad (Safe Scrollable/Fixed Viewport) */}
-      <ScrollView
-        contentContainerStyle={styles.centerContainer}
-        showsVerticalScrollIndicator={false}
-        bounces={false}
-        keyboardShouldPersistTaps="handled"
-        style={{ flex: 1 }}
-      >
-        <View style={styles.loginCardDual}>
-          {/* ================================================================= */}
-          {/* LEFT COLUMN: Cashier Credentials Form                             */}
-          {/* ================================================================= */}
-          <View style={styles.credentialsCol}>
-            {/* Header Badge */}
-            <View style={styles.badgeRow}>
-              <View
-                style={[
-                  styles.pillLabel,
-                  isTerminalBlocked
-                    ? styles.pillLabelBlocked
-                    : {
-                        backgroundColor: currentTheme.primary + "18",
-                        borderColor: currentTheme.primary + "55",
-                      },
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name={isTerminalBlocked ? "shield-alert" : "shield-check"}
-                  size={14}
-                  color={isTerminalBlocked ? "#dc2626" : currentTheme.primary}
-                />
-                <Text
-                  style={[
-                    styles.pillLabelText,
-                    { fontFamily: activeFontFamily },
-                    isTerminalBlocked
-                      ? styles.pillLabelTextBlocked
-                      : { color: currentTheme.primary },
-                  ]}
-                >
-                  {isTerminalBlocked
-                    ? "SECURITY RESTRICTION"
-                    : "TERMINAL ACCESS"}
-                </Text>
-              </View>
-            </View>
-
-            <Text
-              style={[
-                styles.loginTitle,
-                { color: currentTheme.textDark, fontFamily: activeFontFamily },
-              ]}
-            >
-              Cashier Sign In
-            </Text>
-            {isTerminalBlocked ? (
-              <Text
-                style={[
-                  styles.loginSubtitle,
-                  { color: "#dc2626", fontFamily: activeFontFamily },
-                ]}
-              >
-                This computer is not authorized for billing
-              </Text>
-            ) : null}
-
-            {/* 30-Day Advance License Expiry Warning Banner */}
-            {licenseWarning ? (
-              <View style={styles.warningBox}>
-                <MaterialCommunityIcons
-                  name="bell-ring-outline"
-                  size={15}
-                  color="#b45309"
-                  style={{ marginRight: 6, marginTop: 1 }}
-                />
-                <View style={{ flex: 1 }}>
-                  {renderMessageWithInlineLink(
-                    licenseWarning,
-                    styles.warningText,
-                    styles.warningLinkText
-                  )}
+          {showUserDropdown ? (
+            <View style={[styles.userDropdownList, { borderColor: theme.border }]}>
+              {usersLoading ? (
+                <View style={styles.userDropdownStateRow}>
+                  <ActivityIndicator size="small" color={theme.burgundy} />
+                  <Text style={[styles.userDropdownStateText, { color: theme.textMuted, fontFamily }]}>
+                    Loading users...
+                  </Text>
                 </View>
-              </View>
-            ) : null}
-
-            {/* Error Banner */}
-            {errorMessage ? (
-              <View style={styles.errorBox}>
-                <MaterialCommunityIcons
-                  name="alert-circle-outline"
-                  size={15}
-                  color="#b91c1c"
-                  style={{ marginRight: 6, marginTop: 1 }}
-                />
-                <View style={{ flex: 1 }}>
-                  {renderMessageWithInlineLink(
-                    errorMessage,
-                    styles.errorText,
-                    styles.errorLinkText
-                  )}
+              ) : usersError ? (
+                <View style={styles.userDropdownStateRow}>
+                  <MaterialCommunityIcons name="alert-circle-outline" size={16} color="#dc2626" />
+                  <Text style={[styles.userDropdownStateText, { color: "#dc2626", fontFamily }]}>
+                    {usersError}
+                  </Text>
                 </View>
-              </View>
-            ) : null}
-
-            {/* Input 1: Staff Code / Username */}
-            <View style={styles.inputGroup}>
-              <View style={styles.inputLabelRow}>
-                <Text
-                  style={[
-                    styles.inputLabel,
-                    { color: currentTheme.textDark, fontFamily: activeFontFamily },
-                  ]}
-                >
-                  Staff Code / Username
-                </Text>
-                {focusedField === "username" && (
-                  <View
-                    style={[
-                      styles.activeFieldTag,
-                      {
-                        backgroundColor: currentTheme.primary + "18",
-                        borderColor: currentTheme.primary + "55",
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.activeFieldTagText,
-                        { color: currentTheme.primary, fontFamily: activeFontFamily },
-                      ]}
-                    >
-                      ● NUMPAD TARGET
-                    </Text>
-                  </View>
-                )}
-              </View>
-
-              <TouchableOpacity
-                activeOpacity={1}
-                onPress={() => {
-                  setFocusedField("username");
-                  setKeyboardMode("ABC");
-                }}
-                style={[
-                  styles.textInputBox,
-                  focusedField === "username" && [
-                    styles.textInputBoxActive,
-                    { borderColor: currentTheme.primary },
-                  ],
-                  isTerminalBlocked && styles.inputDisabled,
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name="account-tie-outline"
-                  size={20}
-                  color={focusedField === "username" ? currentTheme.primary : "#64748b"}
-                  style={styles.fieldIcon}
-                />
-                <TextInput
-                  style={[
-                    styles.textInput,
-                    { fontFamily: activeFontFamily },
-                  ]}
-                  value={username}
-                  onChangeText={(text) => {
-                    setUsername(text);
-                    setErrorMessage(null);
-                  }}
-                  onFocus={() => {
-                    setFocusedField("username");
-                    setKeyboardMode("ABC");
-                  }}
-                  placeholder="e.g. JAVITH"
-                  placeholderTextColor="#94a3b8"
-                  autoCapitalize="characters"
-                  autoCorrect={false}
-                  editable={!isTerminalBlocked && !loading}
-                />
-                {username ? (
-                  <TouchableOpacity
-                    onPress={() => setUsername("")}
-                    style={styles.fieldActionBtn}
-                  >
-                    <MaterialCommunityIcons
-                      name="close-circle"
-                      size={16}
-                      color="#94a3b8"
-                    />
-                  </TouchableOpacity>
-                ) : null}
-              </TouchableOpacity>
-            </View>
-
-            {/* Input 2: Password / PIN */}
-            <View style={styles.inputGroup}>
-              <View style={styles.inputLabelRow}>
-                <Text
-                  style={[
-                    styles.inputLabel,
-                    { color: currentTheme.textDark, fontFamily: activeFontFamily },
-                  ]}
-                >
-                  Security PIN / Password
-                </Text>
-                {focusedField === "password" && (
-                  <View
-                    style={[
-                      styles.activeFieldTag,
-                      {
-                        backgroundColor: currentTheme.primary + "18",
-                        borderColor: currentTheme.primary + "55",
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.activeFieldTagText,
-                        { color: currentTheme.primary, fontFamily: activeFontFamily },
-                      ]}
-                    >
-                      ● NUMPAD TARGET
-                    </Text>
-                  </View>
-                )}
-              </View>
-
-              <TouchableOpacity
-                activeOpacity={1}
-                onPress={() => {
-                  setFocusedField("password");
-                  setKeyboardMode("123");
-                }}
-                style={[
-                  styles.textInputBox,
-                  focusedField === "password" && [
-                    styles.textInputBoxActive,
-                    { borderColor: currentTheme.primary },
-                  ],
-                  isTerminalBlocked && styles.inputDisabled,
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name="lock-outline"
-                  size={20}
-                  color={focusedField === "password" ? currentTheme.primary : "#64748b"}
-                  style={styles.fieldIcon}
-                />
-                <TextInput
-                  style={[
-                    styles.textInput,
-                    { fontFamily: activeFontFamily },
-                  ]}
-                  value={password}
-                  onChangeText={(text) => {
-                    setPassword(text);
-                    setErrorMessage(null);
-                  }}
-                  onFocus={() => {
-                    setFocusedField("password");
-                    setKeyboardMode("123");
-                  }}
-                  placeholder="Enter PIN / Password"
-                  placeholderTextColor="#94a3b8"
-                  secureTextEntry={!showPassword}
-                  keyboardType="numeric"
-                  onSubmitEditing={handleLogin}
-                  editable={!isTerminalBlocked && !loading}
-                />
-                <TouchableOpacity
-                  onPress={() => setShowPassword(!showPassword)}
-                  style={styles.fieldActionBtn}
-                >
-                  <MaterialCommunityIcons
-                    name={showPassword ? "eye-off-outline" : "eye-outline"}
-                    size={18}
-                    color="#64748b"
-                  />
-                </TouchableOpacity>
-              </TouchableOpacity>
-            </View>
-
-            {/* Quick Staff Presets (Live from tblMausermaster) */}
-            {staffPresets.length > 0 && (
-              <View style={styles.presetSection}>
-                <Text
-                  style={[
-                    styles.presetTitle,
-                    { color: currentTheme.textMuted, fontFamily: activeFontFamily },
-                  ]}
-                >
-                  Quick Staff Presets:
-                </Text>
-                <View style={styles.presetRow}>
-                  {staffPresets.map((staff) => {
-                    const isSelected = username.toUpperCase() === staff.toUpperCase();
+              ) : usersList.length === 0 ? (
+                <View style={styles.userDropdownStateRow}>
+                  <MaterialCommunityIcons name="account-off-outline" size={16} color={theme.textMuted} />
+                  <Text style={[styles.userDropdownStateText, { color: theme.textMuted, fontFamily }]}>
+                    No users available
+                  </Text>
+                </View>
+              ) : (
+                <ScrollView style={{ maxHeight: 195 }} nestedScrollEnabled showsVerticalScrollIndicator>
+                  {usersList.map((u, idx) => {
+                    const isSelected = selectedUserId
+                      ? selectedUserId === u.userId
+                      : username.trim().toUpperCase() === u.userCode.toUpperCase();
                     return (
                       <TouchableOpacity
-                        key={staff}
+                        key={u.userId || `${u.userCode}-${idx}`}
                         style={[
-                          styles.presetChip,
-                          {
-                            backgroundColor: isSelected
-                              ? currentTheme.primary
-                              : currentTheme.primary + "12",
-                            borderColor: isSelected
-                              ? currentTheme.primary
-                              : currentTheme.primary + "35",
+                          styles.userDropdownRow,
+                          idx < usersList.length - 1 && {
+                            borderBottomWidth: 1,
+                            borderBottomColor: theme.border,
                           },
+                          isSelected && { backgroundColor: theme.blushBg },
                         ]}
                         onPress={() => {
-                          setUsername(staff);
-                          setFocusedField("password");
-                          setErrorMessage(null);
+                          setSelectedUserId(u.userId);
+                          setUsername(u.userCode);
+                          setShowUserDropdown(false);
+                          passwordInputRef.current?.focus();
                         }}
                         activeOpacity={0.8}
                       >
                         <MaterialCommunityIcons
                           name="account"
-                          size={12}
-                          color={isSelected ? "#ffffff" : currentTheme.primary}
+                          size={16}
+                          color={isSelected ? theme.burgundyDark : theme.burgundy}
                         />
                         <Text
                           style={[
-                            styles.presetChipText,
+                            styles.userDropdownRowText,
                             {
-                              color: isSelected ? "#ffffff" : currentTheme.primary,
-                              fontFamily: activeFontFamily,
+                              color: isSelected ? theme.burgundyDark : theme.textDark,
+                              fontWeight: isSelected ? "800" : "600",
+                              fontFamily,
                             },
                           ]}
+                          numberOfLines={1}
                         >
-                          {staff}
+                          {u.userCode}
                         </Text>
+                        {isSelected ? (
+                          <MaterialCommunityIcons
+                            name="check-circle"
+                            size={17}
+                            color={theme.burgundy}
+                          />
+                        ) : null}
                       </TouchableOpacity>
                     );
                   })}
-                </View>
-              </View>
-            )}
-
-            {/* Primary Action Button */}
-            <TouchableOpacity
-              style={[
-                styles.primaryButton,
-                { backgroundColor: currentTheme.primary },
-                (loading || isTerminalBlocked) && styles.buttonDisabled,
-              ]}
-              onPress={isTerminalBlocked ? checkTerminalStatus : handleLogin}
-              disabled={loading}
-              activeOpacity={0.85}
-            >
-              {loading ? (
-                <ActivityIndicator color="#ffffff" size="small" />
-              ) : (
-                <View style={styles.primaryButtonContent}>
-                  <Text
-                    style={[
-                      styles.primaryButtonText,
-                      { fontFamily: activeFontFamily },
-                    ]}
-                  >
-                    {isTerminalBlocked
-                      ? "Retry Terminal Check"
-                      : "Authorize & Open Terminal"}
-                  </Text>
-                  <MaterialCommunityIcons
-                    name="arrow-right-circle"
-                    size={20}
-                    color="#ffffff"
-                    style={{ marginLeft: 8 }}
-                  />
-                </View>
+                </ScrollView>
               )}
-            </TouchableOpacity>
+            </View>
+          ) : null}
+        </View>
+
+        <Text
+          style={[
+            styles.fieldLabel,
+            compact && styles.fieldLabelCompact,
+            { marginTop: compact ? 8 : 14 },
+            fontFamily ? { fontFamily } : null,
+          ]}
+        >
+          Password
+        </Text>
+        <View style={[styles.inputWrapper, compact && styles.inputWrapperCompact]}>
+          <MaterialCommunityIcons
+            name="lock"
+            size={18}
+            color="#cbd5e1"
+            style={styles.inputIcon}
+          />
+          <TextInput
+            ref={passwordInputRef}
+            style={[styles.textInput, fontFamily ? { fontFamily } : null]}
+            placeholder="Enter your password"
+            placeholderTextColor="#94a3b8"
+            secureTextEntry={!showPassword}
+            value={password}
+            onChangeText={setPassword}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="off"
+            returnKeyType="go"
+            onBlur={handlePasswordBlur}
+            onSubmitEditing={handleLogin}
+            editable={!loading && !licenseBlocked}
+          />
+          <TouchableOpacity
+            onPress={handleTogglePassword}
+            {...(Platform.OS === "web"
+              ? ({ onMouseDown: (e: any) => e.preventDefault?.() } as any)
+              : {})}
+            style={styles.eyeButton}
+            activeOpacity={0.7}
+            accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+          >
+            <MaterialCommunityIcons
+              name={showPassword ? "eye" : "eye-off"}
+              size={18}
+              color="#cbd5e1"
+            />
+          </TouchableOpacity>
+        </View>
+
+        {/* Remember Me Checkbox (below Password, above Login) */}
+        <TouchableOpacity
+          style={[styles.rememberMeRow, compact && styles.rememberMeRowCompact]}
+          onPress={handleToggleRememberMe}
+          activeOpacity={0.8}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: rememberMe }}
+        >
+          <View
+            style={[
+              styles.rememberCheckbox,
+              rememberMe && { backgroundColor: theme.rosePink, borderColor: theme.rosePink },
+            ]}
+          >
+            {rememberMe ? (
+              <MaterialCommunityIcons name="check" size={13} color="#ffffff" />
+            ) : null}
           </View>
+          <Text style={[styles.rememberMeText, fontFamily ? { fontFamily } : null]}>Remember me</Text>
+        </TouchableOpacity>
 
-          {/* ================================================================= */}
-          {/* RIGHT COLUMN: Dedicated High-Density Touch Numpad                */}
-          {/* ================================================================= */}
-          <View style={styles.numpadCol}>
-            {/* Numpad Header with 123 / ABC Mode Switcher */}
-            <View style={styles.numpadHeader}>
-              <View style={styles.numpadTitleRow}>
-                <MaterialCommunityIcons
-                  name={keyboardMode === "123" ? "dialpad" : "keyboard-outline"}
-                  size={18}
-                  color={currentTheme.primary}
-                  style={{ marginRight: 6 }}
-                />
-                <Text
-                  style={[
-                    styles.numpadHeading,
-                    { color: currentTheme.textDark, fontFamily: activeFontFamily },
-                  ]}
-                >
-                  {keyboardMode === "123" ? "NUMPAD" : "KEYBOARD"}
-                </Text>
-              </View>
+        <TouchableOpacity
+          style={[
+            styles.loginButton,
+            {
+              backgroundColor: theme.burgundy,
+              shadowColor: theme.burgundy,
+              backgroundImage: Platform.select({
+                web: `linear-gradient(90deg, ${theme.burgundyLight} 0%, ${theme.burgundy} 100%)`,
+                default: undefined,
+              }),
+            },
+            compact && styles.loginButtonCompact,
+            (loading || preflightLoading || licenseBlocked) &&
+            styles.loginButtonDisabled,
+          ]}
+          onPress={handleLogin}
+          disabled={loading || preflightLoading || licenseBlocked}
+          activeOpacity={0.88}
+        >
+          {loading || preflightLoading ? (
+            <ActivityIndicator color="#ffffff" size="small" />
+          ) : (
+            <View style={styles.loginButtonContent}>
+              <MaterialCommunityIcons
+                name="login"
+                size={18}
+                color="#ffffff"
+                style={{ marginRight: 6 }}
+              />
+              <Text style={[styles.loginButtonText, fontFamily ? { fontFamily } : null]}>Login</Text>
+            </View>
+          )}
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
 
-              {/* Keyboard Mode Switcher: [ 123 ] [ ABC ] */}
-              <View style={styles.modeSwitchPill}>
-                <TouchableOpacity
-                  style={[
-                    styles.modeSwitchOption,
-                    keyboardMode === "123" && [
-                      styles.modeSwitchOptionActive,
-                      { backgroundColor: currentTheme.primary },
-                    ],
-                  ]}
-                  onPress={() => setKeyboardMode("123")}
-                  activeOpacity={0.8}
-                >
-                  <Text
-                    style={[
-                      styles.modeSwitchText,
-                      keyboardMode === "123" && styles.modeSwitchTextActive,
-                    ]}
-                  >
-                    123
-                  </Text>
-                </TouchableOpacity>
+  return (
+    <View
+      style={[
+        styles.outerBackground,
+        {
+          backgroundColor: theme.burgundyDark,
+          backgroundImage: Platform.select({
+            web: `radial-gradient(circle at 50% 50%, ${theme.burgundyLight} 0%, ${theme.burgundyDark} 70%, ${theme.burgundyDark} 100%)`,
+            default: undefined,
+          }),
+        },
+      ]}
+    >
+      <View style={[styles.bokehCircle, styles.bokehTopLeft, { backgroundColor: `${theme.softPink}26` }]} />
+      <View style={[styles.bokehCircle, styles.bokehBottomRight, { backgroundColor: `${theme.softPink}22` }]} />
+      <View style={[styles.bokehCircle, styles.bokehSmall, { backgroundColor: `${theme.rosePink}18` }]} />
 
-                <TouchableOpacity
-                  style={[
-                    styles.modeSwitchOption,
-                    keyboardMode === "ABC" && [
-                      styles.modeSwitchOptionActive,
-                      { backgroundColor: currentTheme.primary },
-                    ],
-                  ]}
-                  onPress={() => setKeyboardMode("ABC")}
-                  activeOpacity={0.8}
-                >
-                  <Text
-                    style={[
-                      styles.modeSwitchText,
-                      keyboardMode === "ABC" && styles.modeSwitchTextActive,
-                    ]}
-                  >
-                    ABC
-                  </Text>
-                </TouchableOpacity>
-              </View>
+      {/* Click-outside backdrop on native only (web uses document mousedown listener) */}
+      {Platform.OS !== "web" && (showUtilityMenu || showUserDropdown) ? (
+        <Pressable
+          style={styles.utilityBackdrop}
+          onPress={() => {
+            setShowUtilityMenu(false);
+            setShowUserDropdown(false);
+          }}
+          accessibilityLabel="Close dropdown menu"
+        />
+      ) : null}
 
+      {/* Top-Right Single Settings Gear Icon + Dropdown */}
+      <View ref={topUtilityRef} style={styles.topUtilityBar}>
+        <TouchableOpacity
+          style={[
+            styles.topSingleIconBtn,
+            { borderColor: theme.border, backgroundColor: "#ffffff" },
+          ]}
+          onPress={() => setShowUtilityMenu((p) => !p)}
+          activeOpacity={0.85}
+          accessibilityLabel="Open settings menu"
+        >
+          <MaterialCommunityIcons name="cog-outline" size={21} color={theme.burgundy} />
+        </TouchableOpacity>
+
+        {showUtilityMenu ? (
+          <View
+            style={[
+              styles.utilityDropdown,
+              { borderColor: theme.border, backgroundColor: "#ffffff" },
+            ]}
+          >
+            {/* Option 1: Terminal Status */}
+            <View style={[styles.utilityStatusRow, { borderBottomColor: theme.border }]}>
               <View
                 style={[
-                  styles.targetIndicatorBadge,
+                  styles.topStatusDot,
                   {
-                    backgroundColor: currentTheme.primary + "18",
-                    borderColor: currentTheme.primary + "55",
+                    backgroundColor: preflightLoading
+                      ? "#f59e0b"
+                      : companyInfo
+                        ? "#16a34a"
+                        : "#dc2626",
                   },
                 ]}
-              >
+              />
+              <MaterialCommunityIcons name="monitor" size={18} color="#1e293b" />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.utilityStatusTitle, { fontFamily }]}>
+                  Terminal Status
+                </Text>
                 <Text
                   style={[
-                    styles.targetIndicatorText,
-                    { color: currentTheme.primary, fontFamily: activeFontFamily },
+                    styles.utilityStatusSub,
+                    {
+                      color: preflightLoading
+                        ? "#d97706"
+                        : companyInfo
+                          ? "#16a34a"
+                          : "#dc2626",
+                      fontFamily,
+                    },
                   ]}
+                  numberOfLines={1}
                 >
-                  Target: {focusedField === "username" ? "Staff Code" : "PIN"}
+                  {preflightLoading
+                    ? "CONNECTING..."
+                    : companyInfo
+                      ? `${terminalInfo?.primaryTerminalCode || "PC"} · ${companyInfo.hqOrOutlet} READY`
+                      : "OFFLINE"}
                 </Text>
               </View>
             </View>
 
-            {/* Keyboard Mode: 123 (Numpad) vs ABC (Alphabet) */}
-            {keyboardMode === "123" ? (
-              /* 4x3 Numpad Keypad */
-              <View style={styles.keypadGrid}>
-                {/* Row 1 */}
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("1")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>1</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("2")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>2</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("3")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>3</Text>
-                </TouchableOpacity>
-
-                {/* Row 2 */}
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("4")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>4</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("5")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>5</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("6")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>6</Text>
-                </TouchableOpacity>
-
-                {/* Row 3 */}
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("7")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>7</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("8")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>8</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("9")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>9</Text>
-                </TouchableOpacity>
-
-                {/* Row 4 */}
-                <TouchableOpacity
-                  style={[styles.keypadBtn, styles.keypadBtnClear]}
-                  onPress={() => handleNumpadKey("CLEAR")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadClearText}>C</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.keypadBtn}
-                  onPress={() => handleNumpadKey("0")}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.keypadNum}>0</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.keypadBtn, styles.keypadBtnBackspace]}
-                  onPress={() => handleNumpadKey("BACKSPACE")}
-                  activeOpacity={0.7}
-                >
-                  <MaterialCommunityIcons
-                    name="backspace-outline"
-                    size={20}
-                    color="#475569"
-                  />
-                </TouchableOpacity>
-              </View>
-            ) : (
-              /* QWERTY Alphabet + Numbers Touch Keypad */
-              <View style={styles.alphaGrid}>
-                {/* Row 0: 1 2 3 4 5 6 7 8 9 0 */}
-                <View style={styles.alphaRow}>
-                  {["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map((num) => (
-                    <TouchableOpacity
-                      key={num}
-                      style={[styles.alphaKey, styles.alphaNumKey]}
-                      onPress={() => handleNumpadKey(num)}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={[styles.alphaKeyText, styles.alphaNumKeyText]}>{num}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                {/* Row 1: Q W E R T Y U I O P */}
-                <View style={styles.alphaRow}>
-                  {["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"].map((ch) => {
-                    const displayChar = isCaps ? ch.toUpperCase() : ch.toLowerCase();
-                    return (
-                      <TouchableOpacity
-                        key={ch}
-                        style={styles.alphaKey}
-                        onPress={() => handleNumpadKey(displayChar)}
-                        activeOpacity={0.7}
-                      >
-                        <Text style={styles.alphaKeyText}>{displayChar}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                {/* Row 2: A S D F G H J K L */}
-                <View style={[styles.alphaRow, { paddingHorizontal: 8 }]}>
-                  {["A", "S", "D", "F", "G", "H", "J", "K", "L"].map((ch) => {
-                    const displayChar = isCaps ? ch.toUpperCase() : ch.toLowerCase();
-                    return (
-                      <TouchableOpacity
-                        key={ch}
-                        style={styles.alphaKey}
-                        onPress={() => handleNumpadKey(displayChar)}
-                        activeOpacity={0.7}
-                      >
-                        <Text style={styles.alphaKeyText}>{displayChar}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                {/* Row 3: [Caps Lock] + Z X C V B N M + [⌫] */}
-                <View style={styles.alphaRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.alphaKey,
-                      styles.alphaKeySpecial,
-                      { flex: 1.4 },
-                      isCaps && {
-                        backgroundColor: currentTheme.primary + "18",
-                        borderColor: currentTheme.primary,
-                      },
-                    ]}
-                    onPress={() => setIsCaps((prev) => !prev)}
-                    activeOpacity={0.7}
-                  >
-                    <MaterialCommunityIcons
-                      name={isCaps ? "arrow-up-bold" : "arrow-up-bold-outline"}
-                      size={18}
-                      color={isCaps ? currentTheme.primary : "#475569"}
-                    />
-                  </TouchableOpacity>
-
-                  {["Z", "X", "C", "V", "B", "N", "M"].map((ch) => {
-                    const displayChar = isCaps ? ch.toUpperCase() : ch.toLowerCase();
-                    return (
-                      <TouchableOpacity
-                        key={ch}
-                        style={styles.alphaKey}
-                        onPress={() => handleNumpadKey(displayChar)}
-                        activeOpacity={0.7}
-                      >
-                        <Text style={styles.alphaKeyText}>{displayChar}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-
-                  <TouchableOpacity
-                    style={[styles.alphaKey, styles.alphaKeySpecial, { flex: 1.4 }]}
-                    onPress={() => handleNumpadKey("BACKSPACE")}
-                    activeOpacity={0.7}
-                  >
-                    <MaterialCommunityIcons
-                      name="backspace-outline"
-                      size={18}
-                      color="#475569"
-                    />
-                  </TouchableOpacity>
-                </View>
-
-                {/* Row 4: 123 Switch, Space, Clear */}
-                <View style={styles.alphaRow}>
-                  <TouchableOpacity
-                    style={[styles.alphaKey, styles.alphaKeySpecial, { flex: 1.5 }]}
-                    onPress={() => setKeyboardMode("123")}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={[styles.alphaKeyText, { fontSize: 13, color: currentTheme.primary }]}>
-                      123
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[styles.alphaKey, { flex: 3.5 }]}
-                    onPress={() => handleNumpadKey("SPACE")}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={[styles.alphaKeyText, { fontSize: 11, color: "#64748b" }]}>
-                      SPACE
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.alphaKey,
-                      styles.alphaKeySpecial,
-                      { flex: 1.5, backgroundColor: "#fef2f2", borderColor: "#fecaca" },
-                    ]}
-                    onPress={() => handleNumpadKey("CLEAR")}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={[styles.alphaKeyText, { fontSize: 12, color: "#dc2626" }]}>
-                      CLEAR
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
-
-            {/* Enter / Next Action Key */}
+            {/* Option 2: Config */}
             <TouchableOpacity
-              style={[
-                styles.keypadEnterBtn,
-                { backgroundColor: currentTheme.primary },
-              ]}
-              onPress={() => handleNumpadKey("ENTER")}
-              activeOpacity={0.85}
+              style={[styles.utilityMenuItem, { borderBottomWidth: 1, borderBottomColor: theme.border }]}
+              onPress={() => {
+                setShowUtilityMenu(false);
+                setShowConfigModal(true);
+              }}
+              activeOpacity={0.75}
             >
-              <MaterialCommunityIcons
-                name="keyboard-return"
-                size={20}
-                color="#ffffff"
-                style={{ marginRight: 6 }}
-              />
-              <Text
-                style={[
-                  styles.keypadEnterText,
-                  { fontFamily: activeFontFamily },
-                ]}
-              >
-                {focusedField === "username" ? "NEXT (PIN) ➔" : "SIGN IN ↵"}
+              <MaterialCommunityIcons name="cog-outline" size={18} color={theme.burgundy} />
+              <Text style={[styles.topUtilityText, { color: theme.burgundyDark, fontFamily }]}>
+                Config
+              </Text>
+            </TouchableOpacity>
+
+            {/* Option 3: Theme & Font */}
+            <TouchableOpacity
+              style={styles.utilityMenuItem}
+              onPress={() => {
+                setShowUtilityMenu(false);
+                setShowThemeModal(true);
+              }}
+              activeOpacity={0.75}
+            >
+              <MaterialCommunityIcons name="palette-outline" size={18} color={theme.burgundy} />
+              <Text style={[styles.topUtilityText, { color: theme.burgundyDark, fontFamily }]}>
+                Theme & Font
               </Text>
             </TouchableOpacity>
           </View>
-        </View>
+        ) : null}
+      </View>
 
-        {/* Global Copyright Signature centered under Card */}
-        <View style={styles.signatureRow}>
-          <Text style={styles.signatureText}>
-            © 2026 Unipro Softwares SG Pte Ltd
-          </Text>
-        </View>
-      </ScrollView>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={styles.rootContainer}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scrollWrapper}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <AnimatedEntrance>
+          {isMobile ? (
+            /* MOBILE VERTICAL CURVE CARD (EXACT IMAGE DESIGN) */
+            <ImageBackground
+              source={MOBILE_CARD_IMG}
+              style={[
+                styles.mobileExactCard,
+                { width: mobileCardW, height: mobileCardH },
+              ]}
+              imageStyle={styles.cardBorderRadius}
+              resizeMode="cover"
+            >
+              {Platform.OS === "web" && !isDefaultTheme ? (
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    overflow: "hidden",
+                    pointerEvents: "none",
+                  }}
+                >
+                  <Image
+                    source={MOBILE_CARD_IMG}
+                    style={{
+                      width: mobileCardW,
+                      height: mobileCardH,
+                      filter: "grayscale(1) contrast(1.06)",
+                    } as any}
+                    resizeMode="cover"
+                  />
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      backgroundColor: theme.burgundy,
+                      mixBlendMode: "color",
+                    }}
+                  />
+                  {/* Keep top-left Unipro logo in its original colors */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "30%",
+                      height: "12%",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <Image
+                      source={MOBILE_CARD_IMG}
+                      style={{ width: mobileCardW, height: mobileCardH }}
+                      resizeMode="cover"
+                    />
+                  </div>
+                </div>
+              ) : null}
+              {/* Dynamic Company Name in top header */}
+              <View style={styles.mobileDynamicTitleBox}>
+                {renderTwoToneCompanyTitle(true)}
+              </View>
 
-      {/* Theme & Font Customizer Modal */}
-      <ThemeModal
+              {/* Interactive Form Area inside themed section */}
+              <View style={styles.mobileExactFormArea}>
+                {renderFormContent(true)}
+              </View>
+            </ImageBackground>
+          ) : (
+            /* DESKTOP HORIZONTAL CURVE CARD */
+            <ImageBackground
+              source={DESKTOP_CARD_IMG}
+              style={[
+                styles.exactCurveCard,
+                { width: cardWidth, height: cardHeight },
+              ]}
+              imageStyle={styles.cardBorderRadius}
+              resizeMode="cover"
+            >
+              {Platform.OS === "web" && !isDefaultTheme ? (
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    overflow: "hidden",
+                    pointerEvents: "none",
+                  }}
+                >
+                  <Image
+                    source={DESKTOP_CARD_IMG}
+                    style={{
+                      width: cardWidth,
+                      height: cardHeight,
+                      filter: "grayscale(1) contrast(1.06)",
+                    } as any}
+                    resizeMode="cover"
+                  />
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      backgroundColor: theme.burgundy,
+                      mixBlendMode: "color",
+                    }}
+                  />
+                  {/* Keep top-left Unipro logo in its original colors */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "11.2%",
+                      height: "17%",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <Image
+                      source={DESKTOP_CARD_IMG}
+                      style={{ width: cardWidth, height: cardHeight }}
+                      resizeMode="cover"
+                    />
+                  </div>
+                </div>
+              ) : null}
+              {/* Dynamic Company Name + Italic Typography */}
+              <View style={styles.dynamicHeaderTitleBox}>
+                <View style={styles.headerDividerLine} />
+                <View style={styles.headerTextColumn}>
+                  {renderTwoToneCompanyTitle()}
+                  <Text style={[styles.dynamicHeaderSubtitle, fontFamily ? { fontFamily } : null]} numberOfLines={1}>
+                    Retail Management & Administration
+                  </Text>
+                  <View style={[styles.dynamicHeaderAccentBar, { backgroundColor: theme.burgundy }]} />
+                </View>
+              </View>
+
+              {/* Bottom-left Footer inside card */}
+              <View style={styles.cardFooterBox}>
+                <Text style={[styles.cardFooterText, fontFamily ? { fontFamily } : null]} numberOfLines={1}>
+                  <Text style={styles.cardFooterDark}>Version: </Text>
+                  <Text style={[styles.cardFooterRed, { color: theme.burgundy }]}>
+                    {backendVersion || "—"}
+                  </Text>
+                  <Text style={styles.cardFooterDark}>
+                    {" "}
+                    | © 2026 Unipro Softwares SG Pte Ltd
+                  </Text>
+                </Text>
+              </View>
+
+              {/* RIGHT SIDE - CLEAN INTERACTIVE FORM */}
+              <View style={styles.rightFormArea}>{renderFormContent()}</View>
+            </ImageBackground>
+          )}
+          </AnimatedEntrance>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      <AppConfigModal
+        visible={showConfigModal}
+        onClose={() => setShowConfigModal(false)}
+        companyName={companyInfo?.companyName}
+      />
+      <ThemeTypographyModal
         visible={showThemeModal}
         onClose={() => setShowThemeModal(false)}
-        currentTheme={currentTheme}
-        currentFont={currentFont}
-        onSelectTheme={handleSelectTheme}
-        onSelectFont={handleSelectFont}
+        previewCompany={companyInfo?.companyName || config.company.companyName || ""}
       />
-
-      {/* App Configuration Management Modal */}
-      <Modal
-        visible={showConfigModal}
-        transparent={false}
-        animationType="slide"
-        onRequestClose={() => setShowConfigModal(false)}
-      >
-        <AppConfigScreen onClose={() => setShowConfigModal(false)} />
-      </Modal>
-    </SafeAreaView>
+    </View>
   );
 }
 
-// ==============================================================================
-// STYLESHEET (GreenMart Supermarket POS Theme with Integrated Touch Numpad)
-// ==============================================================================
 const styles = StyleSheet.create({
-  topNavRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
-  themeToggleBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 12,
-    height: 32,
-    borderRadius: 8,
-    borderWidth: 1,
-    gap: 6,
-  },
-  themeToggleBtnText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  // Root page wrapper - fills full screen with zero scroll
-  pageContainer: {
+  outerBackground: {
     flex: 1,
+    width: "100%",
     height: "100%",
-    backgroundColor: "#f1f5f9", // Cool modern POS slate background
+    minHeight: Platform.select({ web: "100vh", default: "100%" }),
+    backgroundColor: "#4c0519",
+    backgroundImage: Platform.select({
+      web: "radial-gradient(circle at 50% 50%, #881337 0%, #4c0519 65%, #2a030d 100%)",
+      default: undefined,
+    }),
+    position: "relative",
+    overflow: "hidden",
   },
-
-  // Top header bar matching POS billing screen
-  topNav: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    backgroundColor: "#ffffff",
-    borderBottomWidth: 1,
-    borderBottomColor: "#e2e8f0",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 3,
-    elevation: 2,
+  bokehCircle: {
+    position: "absolute",
+    borderRadius: 999,
+    backgroundColor: "rgba(225, 29, 72, 0.12)",
   },
-  brandRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
+  bokehTopLeft: {
+    width: 360,
+    height: 360,
+    top: -90,
+    left: -90,
   },
-  brandIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 8,
-    backgroundColor: "#155d36", // Rich GreenMart forest green
-    justifyContent: "center",
-    alignItems: "center",
-    shadowColor: "#155d36",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 3,
+  bokehBottomRight: {
+    width: 420,
+    height: 420,
+    bottom: -110,
+    right: -110,
   },
-  brandTitle: {
-    fontSize: 16,
-    fontWeight: "900",
-    color: "#0f172a",
-    letterSpacing: 1,
-    fontFamily: FONT_FAMILY,
+  bokehSmall: {
+    width: 130,
+    height: 130,
+    bottom: 90,
+    left: "12%",
+    backgroundColor: "rgba(244, 63, 94, 0.08)",
   },
-  brandSubtitle: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#155d36",
-    letterSpacing: 0.8,
-    fontFamily: FONT_FAMILY,
+  rootContainer: {
+    flex: 1,
+    width: "100%",
+    height: "100%",
   },
-  navRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
-  statusPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#f0fdf4",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: "#bbf7d0",
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: "#16a34a",
-    marginRight: 8,
-  },
-  statusDotBlocked: {
-    backgroundColor: "#dc2626",
-  },
-  statusText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#155d36",
-    letterSpacing: 0.5,
-    fontFamily: FONT_MONO,
-  },
-  lockButton: {
-    backgroundColor: "#155d36",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  lockButtonText: {
-    color: "#ffffff",
-    fontSize: 11,
-    fontWeight: "700",
-    fontFamily: FONT_FAMILY,
-  },
-
-  // Main centered container
-  centerContainer: {
+  scrollWrapper: {
     flexGrow: 1,
     justifyContent: "center",
     alignItems: "center",
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    padding: 12,
   },
-
-  // Dual-Column Login Card (Form + Touch Numpad)
-  loginCardDual: {
-    width: "100%",
-    maxWidth: 1000,
-    backgroundColor: "#ffffff",
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
+  exactCurveCard: {
+    position: "relative",
     flexDirection: "row",
+    borderRadius: 24,
     overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.08,
-    shadowRadius: 20,
-    elevation: 4,
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.16)",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 18 },
+    shadowOpacity: 0.45,
+    shadowRadius: 36,
+    elevation: 14,
   },
-
-  // Left Column: Credentials Form
-  credentialsCol: {
-    flex: 1.15,
-    paddingVertical: 22,
-    paddingHorizontal: 24,
-    borderRightWidth: 1,
-    borderRightColor: "#f1f5f9",
-    justifyContent: "space-between",
+  cardBorderRadius: {
+    borderRadius: 24,
   },
-  badgeRow: {
-    marginBottom: 7,
-  },
-  pillLabel: {
-    alignSelf: "flex-start",
+  dynamicHeaderTitleBox: {
+    position: "absolute",
+    top: "6.2%",
+    left: "11.5%",
+    width: "32%",
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    backgroundColor: "#f0fdf4",
-    borderWidth: 1,
-    borderColor: "#bbf7d0",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 14,
   },
-  pillLabelBlocked: {
-    backgroundColor: "#fef2f2",
-    borderColor: "#fecaca",
+  headerDividerLine: {
+    width: 1.5,
+    height: 44,
+    backgroundColor: "#475569",
+    marginRight: 10,
   },
-  pillLabelText: {
-    color: "#155d36",
-    fontSize: 9.5,
-    fontWeight: "800",
-    letterSpacing: 0.8,
-    fontFamily: FONT_FAMILY,
+  headerTextColumn: {
+    flex: 1,
+    justifyContent: "center",
   },
-  pillLabelTextBlocked: {
+  dynamicHeaderTitle: {
+    fontSize: Platform.select({ web: 18, default: 14 }),
+    fontWeight: "900",
+    fontStyle: "italic",
+    fontFamily: Platform.select({
+      web: '"Montserrat", "Poppins", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      default: undefined,
+    }),
+    letterSpacing: 0.4,
+  },
+  dynamicHeaderTitleDark: {
+    color: "#0f172a",
+  },
+  dynamicHeaderTitleRed: {
     color: "#b91c1c",
   },
-  loginTitle: {
-    fontSize: 22,
+  dynamicHeaderSubtitle: {
+    fontSize: Platform.select({ web: 11.5, default: 10 }),
+    fontStyle: "italic",
+    fontWeight: "500",
+    color: "#475569",
+    fontFamily: Platform.select({
+      web: '"Montserrat", "Poppins", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      default: undefined,
+    }),
+    marginTop: 1,
+  },
+  dynamicHeaderAccentBar: {
+    width: 34,
+    height: 3,
+    backgroundColor: "#dc2626",
+    marginTop: 5,
+    transform: [{ skewX: "-18deg" }],
+  },
+  cardFooterBox: {
+    position: "absolute",
+    bottom: "4.6%",
+    left: "4%",
+    maxWidth: "46%",
+  },
+  cardFooterText: {
+    fontSize: Platform.select({ web: 11.5, default: 9 }),
     fontWeight: "800",
+    fontFamily: Platform.select({
+      web: '"Montserrat", "Poppins", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      default: undefined,
+    }),
+    letterSpacing: 0.1,
+  },
+  cardFooterDark: {
     color: "#0f172a",
-    marginBottom: 8,
-    fontFamily: FONT_FAMILY,
   },
-  loginSubtitle: {
-    fontSize: 11.5,
-    color: "#64748b",
-    marginBottom: 6,
-    fontFamily: FONT_FAMILY,
+  cardFooterRed: {
+    color: "#dc2626",
   },
-
-  // Error Alert Banner
+  /* MOBILE EXACT IMAGE CARD STYLES */
+  mobileExactCard: {
+    position: "relative",
+    borderRadius: 24,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.18)",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 14 },
+    shadowOpacity: 0.45,
+    shadowRadius: 24,
+    elevation: 10,
+  },
+  mobileDynamicTitleBox: {
+    position: "absolute",
+    top: "2.2%",
+    left: "31.5%",
+    right: "4%",
+    justifyContent: "center",
+  },
+  mobileExactFormArea: {
+    position: "absolute",
+    top: "50%",
+    bottom: "10.5%",
+    left: "8%",
+    right: "8%",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  companyStatusPill: {
+    marginTop: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(255, 255, 255, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.18)",
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    borderRadius: 20,
+  },
+  companyStatusText: {
+    fontSize: 12,
+    color: "#ffffff",
+    fontWeight: "600",
+    letterSpacing: 0.3,
+  },
+  rightFormArea: {
+    position: "absolute",
+    top: "29%",
+    bottom: "4%",
+    left: "56%",
+    right: "2%",
+    backgroundColor: "transparent",
+    paddingHorizontal: "3%",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  formContainer: {
+    width: "100%",
+    maxWidth: 310,
+  },
   errorBox: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#fef2f2",
+    backgroundColor: "rgba(185, 28, 28, 0.55)",
     borderWidth: 1,
-    borderColor: "#fca5a5",
-    borderRadius: 7,
+    borderColor: "#f87171",
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    marginBottom: 14,
+    gap: 8,
+  },
+  errorBoxCompact: {
     paddingVertical: 5,
-    paddingHorizontal: 10,
-    marginBottom: 6,
+    marginBottom: 8,
   },
   errorText: {
-    color: "#b91c1c",
+    color: "#fecdd3",
     fontSize: 11,
     fontWeight: "600",
-    fontFamily: FONT_FAMILY,
-    lineHeight: 15,
+    flex: 1,
   },
-  errorLinkText: {
-    color: "#1d4ed8",
-    fontSize: 11,
-    fontWeight: "700",
-    textDecorationLine: "underline",
-    fontFamily: FONT_FAMILY,
+  formGroup: {
+    width: "100%",
   },
-
-  // Advance License Warning Banner
-  warningBox: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#fefce8",
-    borderWidth: 1,
-    borderColor: "#fde047",
-    borderRadius: 7,
-    paddingVertical: 5,
-    paddingHorizontal: 10,
+  fieldLabel: {
+    fontSize: 13,
+    color: "#e2e8f0",
+    fontWeight: "600",
     marginBottom: 6,
   },
-  warningText: {
-    color: "#854d0e",
-    fontSize: 11,
-    fontWeight: "600",
-    fontFamily: FONT_FAMILY,
-    lineHeight: 15,
-  },
-  warningLinkText: {
-    color: "#1d4ed8",
-    fontSize: 11,
-    fontWeight: "700",
-    textDecorationLine: "underline",
-    fontFamily: FONT_FAMILY,
-  },
-
-  // Inputs
-  inputGroup: {
-    marginBottom: 12,
-  },
-  inputLabelRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
+  fieldLabelCompact: {
+    fontSize: 12,
     marginBottom: 4,
   },
-  inputLabel: {
-    fontSize: 11.5,
-    fontWeight: "700",
-    color: "#334155",
-    fontFamily: FONT_FAMILY,
-  },
-  activeFieldTag: {
-    backgroundColor: "#f0fdf4",
-    paddingHorizontal: 5,
-    paddingVertical: 1.5,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: "#86efac",
-  },
-  activeFieldTagText: {
-    fontSize: 8.5,
-    fontWeight: "800",
-    color: "#155d36",
-    fontFamily: FONT_FAMILY,
-  },
-  textInputBox: {
+  inputWrapper: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#f8fafc",
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: "#cbd5e1",
-    paddingHorizontal: 12,
-    height: 50,
+    backgroundColor: "rgba(22, 1, 8, 0.45)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.16)",
+    borderRadius: 22,
+    height: 42,
+    paddingHorizontal: 14,
+    overflow: "hidden",
   },
-  textInputBoxActive: {
-    borderColor: "#155d36",
-    backgroundColor: "#ffffff",
-    shadowColor: "#155d36",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.15,
-    shadowRadius: 3,
-    elevation: 2,
+  inputWrapperCompact: {
+    height: 38,
   },
-  fieldIcon: {
+  inputIcon: {
     marginRight: 8,
   },
   textInput: {
     flex: 1,
-    height: 46,
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#0f172a",
-    fontFamily: FONT_FAMILY,
-    outlineStyle: "none" as any,
+    fontSize: 13,
+    color: "#ffffff",
+    paddingVertical: 6,
+    backgroundColor: "transparent",
+    ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as any) : {}),
   },
-  fieldActionBtn: {
-    padding: 5,
+  eyeButton: {
+    padding: 4,
   },
-  inputDisabled: {
-    backgroundColor: "#f1f5f9",
-    borderColor: "#e2e8f0",
-  },
-
-  // Presets
-  presetSection: {
-    marginVertical: 5,
-  },
-  presetTitle: {
-    fontSize: 9.5,
-    fontWeight: "700",
-    color: "#64748b",
-    marginBottom: 4,
-    fontFamily: FONT_FAMILY,
-  },
-  presetRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-  presetChip: {
+  rememberMeRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    backgroundColor: "#f0fdf4",
-    borderWidth: 1,
-    borderColor: "#bbf7d0",
-    borderRadius: 6,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
+    marginTop: 12,
+    marginBottom: 16,
+    alignSelf: "flex-start",
   },
-  presetChipText: {
-    fontSize: 10.5,
-    fontWeight: "700",
-    color: "#155d36",
-    fontFamily: FONT_FAMILY,
+  rememberMeRowCompact: {
+    marginTop: 8,
+    marginBottom: 10,
   },
-
-  // Primary Button
-  primaryButton: {
-    backgroundColor: "#155d36",
-    borderRadius: 8,
-    height: 52,
-    alignItems: "center",
+  rememberCheckbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: "rgba(255, 255, 255, 0.55)",
+    backgroundColor: "rgba(22, 1, 8, 0.4)",
     justifyContent: "center",
-    marginTop: 10,
-    shadowColor: "#155d36",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  primaryButtonContent: {
-    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    marginRight: 8,
   },
-  buttonDisabled: {
+  rememberCheckboxChecked: {
+    backgroundColor: "#e11d48",
+    borderColor: "#e11d48",
+  },
+  rememberMeText: {
+    fontSize: 13,
+    color: "#f1f5f9",
+    fontWeight: "500",
+  },
+  forgotPasswordRow: {
+    alignItems: "flex-end",
+    marginTop: 8,
+    marginBottom: 18,
+  },
+  forgotPasswordText: {
+    fontSize: 12,
+    color: "#cbd5e1",
+    fontWeight: "500",
+  },
+  loginButton: {
+    backgroundColor: "#e11d48",
+    backgroundImage: Platform.select({
+      web: "linear-gradient(90deg, #e11d48 0%, #be123c 100%)",
+      default: undefined,
+    }),
+    borderRadius: 22,
+    height: 44,
+    justifyContent: "center",
+    alignItems: "center",
+    shadowColor: "#e11d48",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
+    elevation: 5,
+  },
+  loginButtonCompact: {
+    height: 40,
+  },
+  loginButtonDisabled: {
     opacity: 0.6,
   },
-  primaryButtonText: {
+  loginButtonContent: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  loginButtonText: {
     color: "#ffffff",
-    fontSize: 14,
-    fontWeight: "800",
-    letterSpacing: 0.5,
-    fontFamily: FONT_FAMILY,
-  },
-
-  // Signature
-  signatureRow: {
-    marginTop: 8,
-    alignItems: "center",
-  },
-  signatureText: {
-    color: "#94a3b8",
-    fontSize: 10,
-    fontWeight: "600",
-    fontFamily: FONT_FAMILY,
-  },
-
-  // ===========================================================================
-  // Right Column: Dedicated High-Density Touch Numpad
-  // ===========================================================================
-  numpadCol: {
-    flex: 1.25,
-    backgroundColor: "#f8fafc",
-    paddingVertical: 22,
-    paddingHorizontal: 24,
-    justifyContent: "space-between",
-  },
-  numpadHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 10,
-    paddingBottom: 7,
-    borderBottomWidth: 1,
-    borderBottomColor: "#e2e8f0",
-  },
-  numpadTitleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  numpadHeading: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#0f172a",
-    fontFamily: FONT_FAMILY,
-    letterSpacing: 0.8,
-  },
-  targetIndicatorBadge: {
-    backgroundColor: "#f0fdf4",
-    borderRadius: 5,
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderWidth: 1,
-    borderColor: "#86efac",
-  },
-  targetIndicatorText: {
-    fontSize: 9.5,
-    fontWeight: "800",
-    color: "#155d36",
-    fontFamily: FONT_FAMILY,
-  },
-
-  modeSwitchPill: {
-    flexDirection: "row",
-    backgroundColor: "#e2e8f0",
-    borderRadius: 7,
-    padding: 2.5,
-    gap: 3,
-  },
-  modeSwitchOption: {
-    paddingHorizontal: 12,
-    paddingVertical: 4.5,
-    borderRadius: 5,
-  },
-  modeSwitchOptionActive: {
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.15,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  modeSwitchText: {
-    fontSize: 12.5,
-    fontWeight: "800",
-    color: "#475569",
-    fontFamily: FONT_FAMILY,
-    letterSpacing: 0.5,
-  },
-  modeSwitchTextActive: {
-    color: "#ffffff",
-  },
-  alphaGrid: {
-    flexDirection: "column",
-    justifyContent: "space-between",
-  },
-  alphaRow: {
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 6,
-    marginBottom: 6,
-  },
-  alphaKey: {
-    flex: 1,
-    height: 45,
-    backgroundColor: "#ffffff",
-    borderRadius: 7,
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
-    justifyContent: "center",
-    alignItems: "center",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  alphaKeyText: {
     fontSize: 15,
-    fontWeight: "800",
-    color: "#0f172a",
-    fontFamily: FONT_FAMILY,
+    fontWeight: "700",
   },
-  alphaKeySpecial: {
-    backgroundColor: "#f1f5f9",
-    borderColor: "#cbd5e1",
-  },
-  alphaNumKey: {
-    backgroundColor: "#f8fafc",
-    borderColor: "#cbd5e1",
-  },
-  alphaNumKeyText: {
-    fontFamily: FONT_MONO,
-    fontSize: 14.5,
-    fontWeight: "800",
-    color: "#0f172a",
-  },
-
-  // 4x3 Grid
-  keypadGrid: {
+  topUtilityBar: {
+    position: "absolute",
+    top: 14,
+    right: 16,
+    zIndex: 30,
     flexDirection: "row",
-    flexWrap: "wrap",
-    justifyContent: "space-between",
-    rowGap: 8,
-  },
-  keypadBtn: {
-    width: "31.5%",
-    height: 58,
-    backgroundColor: "#ffffff",
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
-    justifyContent: "center",
     alignItems: "center",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 1,
+    gap: 8,
   },
-  keypadNum: {
-    fontSize: 18.5,
-    fontWeight: "800",
-    color: "#0f172a",
-    fontFamily: FONT_MONO,
-  },
-  keypadBtnClear: {
-    backgroundColor: "#fef2f2",
-    borderColor: "#fecaca",
-  },
-  keypadClearText: {
-    fontSize: 14.5,
-    fontWeight: "800",
-    color: "#dc2626",
-    fontFamily: FONT_FAMILY,
-  },
-  keypadBtnBackspace: {
-    backgroundColor: "#f1f5f9",
-  },
-
-  // Enter Key
-  keypadEnterBtn: {
-    height: 52,
-    backgroundColor: "#155d36",
-    borderRadius: 8,
+  topUtilityBtn: {
     flexDirection: "row",
-    justifyContent: "center",
     alignItems: "center",
-    marginTop: 10,
-    shadowColor: "#155d36",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  keypadEnterText: {
-    color: "#ffffff",
-    fontSize: 12.5,
-    fontWeight: "800",
-    letterSpacing: 0.5,
-    fontFamily: FONT_FAMILY,
-  },
-
-
-  // Welcome Screen Styling (GreenMart theme)
-  welcomeBody: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 24,
-  },
-  welcomeCard: {
-    width: "100%",
-    maxWidth: 580,
-    backgroundColor: "#ffffff",
-    borderRadius: 14,
-    padding: 30,
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: "#e2e8f0",
     shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.08,
-    shadowRadius: 16,
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
     elevation: 4,
   },
-  groupBadge: {
-    alignSelf: "flex-start",
-    backgroundColor: "#f0fdf4",
-    borderWidth: 1,
-    borderColor: "#bbf7d0",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-    marginBottom: 12,
+  topUtilityText: {
+    fontSize: 12,
+    fontWeight: "700",
   },
-  groupBadgeText: {
-    color: "#155d36",
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 0.8,
-    fontFamily: FONT_FAMILY,
+  desktopThemedWelcomeBox: {
+    position: "absolute",
+    top: "6%",
+    left: "56%",
+    right: "4%",
+    alignItems: "center",
+    gap: 4,
   },
-  welcomeTitle: {
-    fontSize: 24,
-    fontWeight: "800",
-    color: "#0f172a",
-    marginBottom: 4,
-    fontFamily: FONT_FAMILY,
+  mobileThemedWelcomeBox: {
+    position: "absolute",
+    top: "39%",
+    left: "8%",
+    right: "8%",
+    alignItems: "center",
+    gap: 3,
   },
-  welcomeSubtitle: {
-    fontSize: 13,
-    color: "#64748b",
-    marginBottom: 20,
-    fontFamily: FONT_FAMILY,
+  themedWelcomeTitle: {
+    color: "#ffffff",
+    fontSize: 32,
+    fontWeight: "900",
+    fontStyle: "italic",
+    letterSpacing: 0.5,
   },
-  boldText: {
-    fontWeight: "800",
-    color: "#0f172a",
-  },
-  metricsRow: {
+  themedWelcomePill: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#f8fafc",
-    borderRadius: 8,
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: "#e2e8f0",
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    marginBottom: 20,
+    borderColor: "rgba(255,255,255,0.45)",
+    backgroundColor: "rgba(0,0,0,0.14)",
+    marginTop: 2,
   },
-  metricItem: {
-    flex: 1,
+  themedWelcomePillText: {
+    color: "#ffffff",
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  topStatusPill: {
+    flexDirection: "row",
     alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
   },
-  metricDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: "#e2e8f0",
+  topStatusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
-  metricLabel: {
-    fontSize: 11,
-    color: "#64748b",
-    marginBottom: 2,
-    fontFamily: FONT_FAMILY,
+  utilityBackdrop: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 25,
+    backgroundColor: "transparent",
   },
-  metricValue: {
-    fontSize: 13,
-    fontWeight: "800",
+  topSingleIconBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
+    ...(Platform.OS === "web"
+      ? ({ transition: "transform 0.15s ease, box-shadow 0.15s ease", cursor: "pointer" } as any)
+      : {}),
+  },
+  utilityDropdown: {
+    position: "absolute",
+    top: 48,
+    right: 0,
+    minWidth: 215,
+    borderRadius: 14,
+    borderWidth: 1,
+    overflow: "hidden",
+    shadowColor: "#000",
+    shadowOpacity: 0.18,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 10,
+  },
+  utilityStatusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+  },
+  utilityStatusTitle: {
+    fontSize: 12.5,
+    fontWeight: "700",
     color: "#0f172a",
-    fontFamily: FONT_MONO,
   },
-  cardFooter: {
-    borderTopWidth: 1,
-    borderTopColor: "#f1f5f9",
-    paddingTop: 12,
+  utilityStatusSub: {
+    fontSize: 11,
+    fontWeight: "700",
+    marginTop: 1,
+  },
+  utilityMenuItem: {
+    flexDirection: "row",
     alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    ...(Platform.OS === "web"
+      ? ({ transition: "background-color 0.15s ease", cursor: "pointer" } as any)
+      : {}),
   },
-  creditText: {
-    color: "#94a3b8",
+  licenseWarningBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(180, 83, 9, 0.35)",
+    borderWidth: 1,
+    borderColor: "rgba(253, 224, 71, 0.55)",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    marginBottom: 10,
+    gap: 7,
+  },
+  licenseWarningText: {
+    color: "#fef9c3",
     fontSize: 11,
     fontWeight: "600",
-    fontFamily: FONT_FAMILY,
+    flex: 1,
+  },
+  usernameFieldWrap: {
+    position: "relative",
+    zIndex: 40,
+  },
+  usernameDivider: {
+    width: 1,
+    height: 22,
+    backgroundColor: "rgba(255, 255, 255, 0.25)",
+    marginHorizontal: 8,
+  },
+  usersIconBtn: {
+    width: 34,
+    height: 26,
+    borderRadius: 13,
+    justifyContent: "center",
+    alignItems: "center",
+    ...(Platform.OS === "web"
+      ? ({ transition: "transform 0.15s ease, background-color 0.15s ease", cursor: "pointer" } as any)
+      : {}),
+  },
+  userDropdownList: {
+    position: "absolute",
+    top: 44,
+    right: 0,
+    width: 195,
+    backgroundColor: "#ffffff",
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: "hidden",
+    shadowColor: "#000",
+    shadowOpacity: 0.22,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 12,
+    zIndex: 50,
+  },
+  userDropdownStateRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  userDropdownStateText: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  userDropdownRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  userDropdownRowText: {
+    flex: 1,
+    fontSize: 12.5,
   },
 });

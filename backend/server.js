@@ -1,6 +1,7 @@
 // ==============================================================================
-// Author: JAVITH, BAVANI 28-10-2026
-// Project: Supermarket Retail POS
+// Author: JENCY
+// Started Date: 24-11-2026
+// Project: Supermarket Retail Backoffice
 // File: server.js
 // Description: Main HTTP server entry point with non-blocking DB pool connection,
 //              CORS support, dynamic cryptographic JWT secret, and auth routes.
@@ -27,7 +28,7 @@ const { getPool, isDbConnected } = require("./config/db");
 
 // Generates a 64-byte random hex string every time the server boots up.
 // This guarantees that security keys are freshly created on every deployment or server restart.
-const JWT_SECRET = crypto.randomBytes(64).toString("hex");
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(64).toString("hex");
 
 // ==============================================================================
 // 2. EXPRESS APPLICATION CONFIGURATION
@@ -51,104 +52,41 @@ app.use(express.json());
 app.get("/", (req, res) => {
   res.json({
     status: "online",
-    system: "Supermarket Retail POS Backend",
+    system: "Retail Backoffice Backend",
     database: process.env.DB_NAME,
     sqlServerReachable: isDbConnected(),
     timestamp: new Date().toISOString(),
   });
 });
 
-// Mount authentication routes (handles login against tblMausermaster)
-const authRoutes = require("./routes/auth")(JWT_SECRET);
-app.use("/api/auth", authRoutes);
+// Mount Login / Authentication routes (self-contained in routes/loginRoutes.js)
+const loginRoutes = require("./routes/loginRoutes")(JWT_SECRET);
+app.use("/api/login", loginRoutes);
+app.use("/api/auth", loginRoutes);
 
-// [JAVITH - 28-10-2026]: Mount touch screen inventory routes (TBLinventorytsgroup & tblInventoryTSList)
-const inventoryRoutes = require("./routes/inventory");
-app.use("/api/inventory", inventoryRoutes);
+// Mount Dashboard routes (protected by JWT + live user permissions)
+const dashboardRoutes = require("./routes/dashboardRoutes")(JWT_SECRET);
+app.use("/api/dashboard", dashboardRoutes);
 
-// [JAVITH - 28-10-2026]: Mount dedicated payment mode routes (tblInvPaymode)
-const paymodeRoutes = require("./routes/paymode");
-app.use("/api/paymode", paymodeRoutes);
-
-// [JAVITH, BAVANI - 30-10-2026]: Mount centralized App.config routes
-const configRoutes = require("./routes/configRoutes");
+// Mount Backoffice Configuration routes (live SQL Server + .env settings)
+const configRoutes = require("./config/configRoutes")(JWT_SECRET);
 app.use("/api/config", configRoutes);
 
-// Mount temporary cart routes (tblTempSales persistence)
-const cartRoutes = require("./routes/cartRoutes");
-app.use("/api/cart", cartRoutes);
+// Mount ParamMaster CRUD routes (migrated from ParamMaster.aspx.cs)
+const paramMasterRoutes = require("./paramMaster/paramMasterRoutes")(JWT_SECRET);
+app.use("/api/param-master", paramMasterRoutes);
 
-// Mount Hold & Release routes (F6 Hold / F7 Release)
-const holdRoutes = require("./routes/holdRoutes");
-app.use("/api/hold", holdRoutes);
+// Mount Company Master routes (migrated from Company.aspx.cs)
+const companyRoutes = require("./routes/companyRoutes")(JWT_SECRET);
+app.use("/api/company", companyRoutes);
 
-// Mount Inventory Search routes (VB.NET frmSearch & clsInventory fncGetMultipleSearchDetails)
-const searchRoutes = require("./routes/searchRoutes");
-app.use("/api/search", searchRoutes);
+// Mount Location Master routes (migrated from Location.aspx.cs)
+const locationRoutes = require("./routes/locationRoutes")(JWT_SECRET);
+app.use("/api/location", locationRoutes);
 
-// Mount POS Clear routes (F2 Clear) - Exact VB.NET Clear Process
-const posClearRoutes = require("./routes/posClearRoutes");
-app.use("/api/pos/clear", posClearRoutes);
-
-// Mount Promotion routes (Item Promo, Multi-buy, Pair, Break Price)
-const promotionRoutes = require("./routes/promotionRoutes");
-app.use("/api/promotions", promotionRoutes);
-
-// Mount Price Change routes (F11 Price Change, exact VB.NET parity)
-const priceChangeRoutes = require("./routes/priceChangeRoutes");
-app.use("/api/price-change", priceChangeRoutes);
-
-// Mount View Bill / Last Transaction routes (frmLastTransaction.vb & clsInventory)
-const billRoutes = require("./routes/billRoutes");
-app.use("/api/bills", billRoutes);
-
-// Mount Member management routes (clsMember.vb & frmMember.vb)
-const memberRoutes = require("./routes/memberRoutes");
-app.use("/api/members", memberRoutes);
-
-// Mount Total Sales routes (frmTotalSales.vb & clsPaymode.vb GetTotalSales)
-const totalSalesRoutes = require("./routes/totalSalesRoutes");
-app.use("/api/total-sales", totalSalesRoutes);
-
-// Mount Settlement routes (frmSettlement.vb & clsSales.vb Settlement Process)
-const settlementRoutes = require("./routes/settlementRoutes");
-app.use("/api/settlement", settlementRoutes);
-
-// Mount Customer Receipts routes (frmCustomerReceipts.vb & Accounts Receivable)
-const customerReceiptsRoutes = require("./routes/customerReceiptsRoutes");
-app.use("/api/customer-receipts", customerReceiptsRoutes);
-
-// Mount Customer & Credit Sales routes (frmAddCustomerDetails.vb & tblInvCustomer)
-const customerRoutes = require("./routes/customerRoutes");
-app.use("/api/customers", customerRoutes);
-
-// Mount Live Serial Counter Scale routes (frmPos1.vb fncGetWeightfromWeighingScale)
-const scaleRoutes = require("./routes/scaleRoutes");
-app.use("/api/scale", scaleRoutes);
-
-// Mount Paymode Change routes (frmPaymodeModification.vb & btn_PaymodeChange_Click)
-const paymodeChangeRoutes = require("./routes/paymodeChangeRoutes");
-app.use("/api/paymode-change", paymodeChangeRoutes);
-
-// Mount Expense / Petty Cash routes (frmExpense.vb & btn_Expenses_Click)
-const expenseRoutes = require("./routes/expenseRoutes");
-app.use("/api/expenses", expenseRoutes);
-
-// Mount Bill-Level Discount routes (frmDiscount.vb & subDiscount)
-const discountRoutes = require("./routes/discountRoutes");
-app.use("/api/discounts", discountRoutes);
-
-// Mount Denomination Check routes (FrmDinaminationCheck.vb & tblPOSTerminalDinamination)
-const denominationRoutes = require("./routes/denominationRoutes");
-app.use("/api/denomination", denominationRoutes);
-
-// Mount Cash Drawer routes (btn_CashDrawer_Click / PgUp & subCashdrawerLog)
-const cashDrawerRoutes = require("./routes/cashDrawerRoutes");
-app.use("/api/cash-drawer", cashDrawerRoutes);
-
-// Mount Inbuilt Print Bridge routes (ESC/POS Receipt Spooler & Test Print)
-const printRoutes = require("./routes/printRoutes");
-app.use("/api/print", printRoutes);
+// Mount Terminal Master routes (migrated from Terminal.aspx.cs)
+const terminalRoutes = require("./routes/terminalRoutes")(JWT_SECRET);
+app.use("/api/terminal", terminalRoutes);
 
 // ==============================================================================
 // 4. SERVER STARTUP (NON-BLOCKING)
@@ -157,7 +95,7 @@ app.use("/api/print", printRoutes);
 // Start listening for HTTP connections immediately
 app.listen(PORT, async () => {
   console.log("====================================================");
-  console.log(`🚀 Retail POS Server is live on port: ${PORT}`);
+  console.log(`🚀 Retail Backoffice Server is live on port: ${PORT}`);
   console.log(`🌐 Base URL: http://localhost:${PORT}`);
   console.log("🔒 JWT Session Security: Initialized");
   console.log("====================================================");
